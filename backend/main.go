@@ -1,6 +1,11 @@
 package main
 
-import "github.com/gin-gonic/gin"
+import (
+	"time"
+
+	"github.com/gin-contrib/cors"
+	"github.com/gin-gonic/gin"
+)
 
 func main() {
 
@@ -8,6 +13,16 @@ func main() {
 
 	r := gin.Default()
 
+	// 🔥 ✅ CORS MIDDLEWARE (IMPORTANT)
+	r.Use(cors.New(cors.Config{
+		AllowOrigins:     []string{"http://localhost:5173"},
+		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE"},
+		AllowHeaders:     []string{"Origin", "Content-Type"},
+		AllowCredentials: true,
+		MaxAge:           12 * time.Hour,
+	}))
+
+	// 🔷 ROUTES
 	r.GET("/areas", GetAreas)
 	r.POST("/simulate", Simulate)
 
