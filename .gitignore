@@ -1,0 +1,15 @@
+ # frontend
+frontend/node_modules/
+frontend/dist/
+
+# backend
+backend/bin/
+
+# env
+.env
+
+# logs
+*.log
+
+# OS
+.DS_Store
