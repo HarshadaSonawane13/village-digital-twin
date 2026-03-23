@@ -71,7 +71,7 @@ func getAreaID(lat, lng float64) string {
 // 🔷 STEP 3: CREATE SMALL POLYGON
 func createPolygon(lat, lng float64) [][]float64 {
 
-	size := 0.0003
+	size := 0.0002
 
 	return [][]float64{
 
@@ -179,19 +179,70 @@ func ProcessData(houses []House) []Area {
 		a.RiskScore = risk
 
 		// 🔥 ISSUE DETECTION
+		// 🔴 ISSUE DETECTION (Phase 2 Step 1A)
+
+		// Water problem
 		if a.Water < 0.5 {
 
 			a.Issues = append(
 				a.Issues,
-				"No water supply",
+				"Water shortage",
+			)
+
+			a.Solutions = append(
+				a.Solutions,
+				"Install water pipeline",
 			)
 		}
 
+		// Drainage problem
 		if a.Drainage < 0.5 {
 
 			a.Issues = append(
 				a.Issues,
-				"No drainage",
+				"Poor wastewater management",
+			)
+
+			a.Solutions = append(
+				a.Solutions,
+				"Build drainage network",
+			)
+		}
+
+		// Road problem
+		if a.Road < 0.5 {
+
+			a.Issues = append(
+				a.Issues,
+				"Poor road connectivity",
+			)
+
+			a.Solutions = append(
+				a.Solutions,
+				"Construct road",
+			)
+		}
+
+		// Sanitation problem
+		if a.Cleanliness < 1 {
+
+			a.Issues = append(
+				a.Issues,
+				"Poor sanitation",
+			)
+
+			a.Solutions = append(
+				a.Solutions,
+				"Improve sanitation facility",
+			)
+		}
+
+		// Reasons
+		if len(a.Issues) > 0 {
+
+			a.Reasons = append(
+				a.Reasons,
+				"Basic infrastructure needs improvement",
 			)
 		}
 
