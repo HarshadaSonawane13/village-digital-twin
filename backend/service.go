@@ -4,14 +4,25 @@ import (
 	"fmt"
 )
 
-// 🔷 STEP 1: FETCH DATA FROM DB
 func FetchHouses() ([]House, error) {
 
 	rows, err := db.Query(`
-		SELECT h.lat, h.lng, h.members,
-		       s.water, s.drainage, s.road, s.cleanliness
-		FROM houses h
-		JOIN survey s ON h.house_id = s.house_id
+
+	SELECT 
+		h.lat,
+		h.lng,
+		h.members,
+
+		COALESCE(s.water,0),
+		COALESCE(s.drainage,0),
+		COALESCE(s.road,0),
+		COALESCE(s.cleanliness,0)
+
+	FROM houses h
+
+	LEFT JOIN survey s
+	ON h.house_id = s.house_id
+
 	`)
 
 	if err != nil {
@@ -23,12 +34,23 @@ func FetchHouses() ([]House, error) {
 	var houses []House
 
 	for rows.Next() {
+
 		var h House
 
-		rows.Scan(
-			&h.Lat, &h.Lng, &h.Members,
-			&h.Water, &h.Drainage, &h.Road, &h.Cleanliness,
+		err := rows.Scan(
+			&h.Lat,
+			&h.Lng,
+			&h.Members,
+
+			&h.Water,
+			&h.Drainage,
+			&h.Road,
+			&h.Cleanliness,
 		)
+
+		if err != nil {
+			return nil, err
+		}
 
 		houses = append(houses, h)
 	}
@@ -38,22 +60,32 @@ func FetchHouses() ([]House, error) {
 
 // 🔷 STEP 2: CREATE AREA ID (CLUSTERING)
 func getAreaID(lat, lng float64) string {
-	return fmt.Sprintf("%d_%d", int(lat*1000), int(lng*1000))
+
+	return fmt.Sprintf(
+		"%d_%d",
+		int(lat*1000),
+		int(lng*1000),
+	)
 }
 
-// 🔷 STEP 3: CREATE POLYGON (FOR 3D MAP)
+// 🔷 STEP 3: CREATE SMALL POLYGON
 func createPolygon(lat, lng float64) [][]float64 {
-	size := 0.001
+
+	size := 0.0003
 
 	return [][]float64{
+
 		{lng, lat},
+
 		{lng + size, lat},
+
 		{lng + size, lat + size},
+
 		{lng, lat + size},
 	}
 }
 
-// 🔷 STEP 4: PROCESS DATA (MAIN LOGIC)
+// 🔷 STEP 4: MAIN DIGITAL TWIN LOGIC
 func ProcessData(houses []House) []Area {
 
 	areaMap := make(map[string]*Area)
@@ -63,20 +95,32 @@ func ProcessData(houses []House) []Area {
 		id := getAreaID(h.Lat, h.Lng)
 
 		if _, exists := areaMap[id]; !exists {
+
 			areaMap[id] = &Area{
-				AreaID:      id,
-				Coordinates: createPolygon(h.Lat, h.Lng),
+
+				AreaID: id,
+
+				Coordinates: createPolygon(
+					h.Lat,
+					h.Lng,
+				),
 			}
 		}
 
 		a := areaMap[id]
 
-		// aggregate values
+		// 🔥 POPULATION
 		a.Population += h.Members
-		a.Water += float64(h.Water)
-		a.Drainage += float64(h.Drainage)
-		a.Road += float64(h.Road)
-		a.Cleanliness += float64(h.Cleanliness)
+
+		// 🔥 SURVEY DATA
+		a.Water += h.Water
+
+		a.Drainage += h.Drainage
+
+		a.Road += h.Road
+
+		a.Cleanliness += h.Cleanliness
+
 		a.Count++
 	}
 
@@ -84,60 +128,103 @@ func ProcessData(houses []House) []Area {
 
 	for _, a := range areaMap {
 
-		// normalize
-		a.Water /= float64(a.Count)
-		a.Drainage /= float64(a.Count)
-		a.Road /= float64(a.Count)
-		a.Cleanliness /= float64(a.Count)
+		// 🔥 NORMALIZE VALUES
+		a.Water = a.Water / float64(a.Count)
+
+		a.Drainage = a.Drainage / float64(a.Count)
+
+		a.Road = a.Road / float64(a.Count)
+
+		a.Cleanliness = a.Cleanliness / float64(a.Count)
 
 		// 🔥 DEVELOPMENT SCORE
-		score := (a.Water + a.Drainage + a.Road + a.Cleanliness) / 4 * 100
-		a.DevelopmentScore = score
+		a.DevelopmentScore =
+			(a.Water +
+				a.Drainage +
+				a.Road +
+				a.Cleanliness) / 4 * 100
 
 		// 🔥 CATEGORY
 		if a.DevelopmentScore > 80 {
+
 			a.Category = "developed"
+
 		} else if a.DevelopmentScore > 50 {
+
 			a.Category = "semi-developed"
+
 		} else {
+
 			a.Category = "underdeveloped"
 		}
 
 		// 🔥 RISK SCORE
 		risk := 0
-		if a.Population > 1000 {
+
+		if a.Population > 8 {
+
 			risk += 2
 		}
+
 		if a.Drainage < 0.5 {
+
 			risk += 3
 		}
+
 		if a.Cleanliness < 1 {
+
 			risk += 3
 		}
+
 		a.RiskScore = risk
 
-		// 🔥 ISSUES
+		// 🔥 ISSUE DETECTION
 		if a.Water < 0.5 {
-			a.Issues = append(a.Issues, "no water")
+
+			a.Issues = append(
+				a.Issues,
+				"No water supply",
+			)
 		}
+
 		if a.Drainage < 0.5 {
-			a.Issues = append(a.Issues, "no drainage")
+
+			a.Issues = append(
+				a.Issues,
+				"No drainage",
+			)
 		}
 
 		// 🔥 REASONS
 		if len(a.Issues) > 0 {
-			a.Reasons = append(a.Reasons, "Lack of basic facilities")
+
+			a.Reasons = append(
+				a.Reasons,
+				"Lack of basic infrastructure",
+			)
 		}
 
 		// 🔥 SOLUTIONS
 		if a.Water < 0.5 {
-			a.Solutions = append(a.Solutions, "Install water system")
-		}
-		if a.Drainage < 0.5 {
-			a.Solutions = append(a.Solutions, "Build drainage")
+
+			a.Solutions = append(
+				a.Solutions,
+				"Install water pipeline",
+			)
 		}
 
-		areas = append(areas, *a)
+		if a.Drainage < 0.5 {
+
+			a.Solutions = append(
+				a.Solutions,
+				"Build drainage network",
+			)
+		}
+
+		areas = append(
+			areas,
+			*a,
+		)
 	}
 
 	return areas
