@@ -1,16 +1,21 @@
 package main
 
 import (
+	"log"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
 
-// 🔷 GET AREAS API
+// 🔷 GET AREAS API WITH VILLAGE FILTERING
 func GetAreas(c *gin.Context) {
+
+	village := c.Query("village")
 
 	houses, err := FetchHouses()
 	if err != nil {
+		log.Println("ERROR FetchHouses:", err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "Failed to fetch data",
 		})
@@ -18,6 +23,18 @@ func GetAreas(c *gin.Context) {
 	}
 
 	areas := ProcessData(houses)
+
+	// Filter by village if provided
+	if village != "" {
+		var filtered []Area
+		for _, area := range areas {
+			if strings.Contains(strings.ToLower(area.VillageName), strings.ToLower(village)) {
+				filtered = append(filtered, area)
+			}
+		}
+		c.JSON(http.StatusOK, filtered)
+		return
+	}
 
 	c.JSON(http.StatusOK, areas)
 }

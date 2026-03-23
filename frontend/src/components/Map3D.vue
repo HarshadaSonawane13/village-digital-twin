@@ -429,7 +429,7 @@ function addIssuePolygons(issueName, areas) {
 
   areas.forEach((area) => {
     const issues = Array.isArray(area.issues) ? area.issues : [];
-    const hasIssue = !selectedIssueText || issues.some((issue) => String(issue).toLowerCase() === selectedIssueText);
+    const hasIssue = selectedIssueText && issues.some((issue) => String(issue).toLowerCase() === selectedIssueText);
 
     if (!hasIssue) {
       return;
@@ -461,6 +461,115 @@ function addIssuePolygons(issueName, areas) {
   });
 }
 
+function addFacilityMarkers(areas) {
+  const viewer = viewerRef.value;
+
+  areas.forEach((area) => {
+    const facilities = area.facility_locations || {};
+
+    if (Array.isArray(facilities.schools) && facilities.schools.length > 0) {
+      facilities.schools.forEach((school) => {
+        if (school && school.lat && school.lng) {
+          viewer.entities.add({
+            position: Cesium.Cartesian3.fromDegrees(school.lng, school.lat, 100),
+            point: {
+              pixelSize: 8,
+              color: Cesium.Color.PURPLE,
+              outlineColor: Cesium.Color.WHITE,
+              outlineWidth: 1
+            },
+            label: {
+              text: "School Needed",
+              fillColor: Cesium.Color.WHITE,
+              font: "12px sans-serif",
+              horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+              verticalOrigin: Cesium.VerticalOrigin.TOP,
+              pixelOffset: new Cesium.Cartesian2(0, 12)
+            },
+            properties: { entityType: "facility", facilityType: "school" }
+          });
+        }
+      });
+    }
+
+    if (Array.isArray(facilities.anganwadis) && facilities.anganwadis.length > 0) {
+      facilities.anganwadis.forEach((anganwadi) => {
+        if (anganwadi && anganwadi.lat && anganwadi.lng) {
+          viewer.entities.add({
+            position: Cesium.Cartesian3.fromDegrees(anganwadi.lng, anganwadi.lat, 100),
+            point: {
+              pixelSize: 8,
+              color: Cesium.Color.HOTPINK,
+              outlineColor: Cesium.Color.WHITE,
+              outlineWidth: 1
+            },
+            label: {
+              text: "Anganwadi Needed",
+              fillColor: Cesium.Color.WHITE,
+              font: "12px sans-serif",
+              horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+              verticalOrigin: Cesium.VerticalOrigin.TOP,
+              pixelOffset: new Cesium.Cartesian2(0, 12)
+            },
+            properties: { entityType: "facility", facilityType: "anganwadi" }
+          });
+        }
+      });
+    }
+
+    if (Array.isArray(facilities.hospitals) && facilities.hospitals.length > 0) {
+      facilities.hospitals.forEach((hospital) => {
+        if (hospital && hospital.lat && hospital.lng) {
+          viewer.entities.add({
+            position: Cesium.Cartesian3.fromDegrees(hospital.lng, hospital.lat, 100),
+            point: {
+              pixelSize: 8,
+              color: Cesium.Color.CYAN,
+              outlineColor: Cesium.Color.WHITE,
+              outlineWidth: 1
+            },
+            label: {
+              text: "Hospital Far",
+              fillColor: Cesium.Color.WHITE,
+              font: "12px sans-serif",
+              horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+              verticalOrigin: Cesium.VerticalOrigin.TOP,
+              pixelOffset: new Cesium.Cartesian2(0, 12)
+            },
+            properties: { entityType: "facility", facilityType: "hospital" }
+          });
+        }
+      });
+    }
+  });
+}
+
+function addVillageMarker(village) {
+  const viewer = viewerRef.value;
+  if (!viewer || !village) {
+    return;
+  }
+
+  viewer.entities.add({
+    position: Cesium.Cartesian3.fromDegrees(village.lng, village.lat, 200),
+    point: {
+      pixelSize: 12,
+      color: Cesium.Color.RED,
+      outlineColor: Cesium.Color.WHITE,
+      outlineWidth: 2
+    },
+    label: {
+      text: village.label,
+      fillColor: Cesium.Color.WHITE,
+      font: "14px sans-serif bold",
+      horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+      verticalOrigin: Cesium.VerticalOrigin.TOP,
+      pixelOffset: new Cesium.Cartesian2(0, 20)
+    },
+    properties: { entityType: "village" }
+  });
+}
+
 function renderSceneData() {
   const viewer = viewerRef.value;
   if (!viewer) {
@@ -475,7 +584,12 @@ function renderSceneData() {
   }
 
   addPopulationBoxes(areas);
-  addIssuePolygons(selectedIssue.value, areas);
+  addFacilityMarkers(areas);
+  addVillageMarker(selectedVillage.value);
+  
+  if (selectedIssue.value) {
+    addIssuePolygons(selectedIssue.value, areas);
+  }
 }
 
 function flyToVillage() {
@@ -528,9 +642,18 @@ function selectIssue(issue) {
   renderSceneData();
 }
 
-function applyFilters() {
+async function applyFilters() {
   if (!canApply.value) {
     return;
+  }
+
+  try {
+    const villageName = selectedVillage.value?.label?.split(" (")[0] || "";
+    const response = await fetch(`http://localhost:8080/areas?village=${encodeURIComponent(villageName)}`);
+    const data = await response.json();
+    allAreas.value = Array.isArray(data) ? data : [];
+  } catch (error) {
+    console.error("Failed to fetch village data:", error);
   }
 
   isVillageApplied.value = true;

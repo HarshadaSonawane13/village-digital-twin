@@ -10,6 +10,33 @@ type House struct {
 	Drainage    float64
 	Road        float64
 	Cleanliness float64
+
+	// Survey extended fields
+	DrinkingWater      int
+	TapWater           int
+	Toilet             int
+	Soakpit            int
+	Electricity        int
+	AccessRoad         int
+	RoadMissing        int
+	SchoolAvailable    int
+	AnganwadiAvailable int
+	HospitalDistance   float64
+	KutchaHouse        int
+	PmayNeeded         int
+	VillageName        string
+}
+
+type FacilityLocation struct {
+	Lat  float64 `json:"lat"`
+	Lng  float64 `json:"lng"`
+	Name string  `json:"name"`
+}
+
+type FacilityLocations struct {
+	Schools    []FacilityLocation `json:"schools"`
+	Hospitals  []FacilityLocation `json:"hospitals"`
+	Anganwadis []FacilityLocation `json:"anganwadis"`
 }
 
 type Area struct {
@@ -40,4 +67,8 @@ type Area struct {
 	Cleanliness float64 `json:"cleanliness"`
 
 	Count int `json:"count"`
+
+	FacilityLocations FacilityLocations `json:"facility_locations"`
+
+	VillageName string `json:"village_name"`
 }

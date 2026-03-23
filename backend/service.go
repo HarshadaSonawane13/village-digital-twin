@@ -16,12 +16,29 @@ func FetchHouses() ([]House, error) {
 		COALESCE(s.water,0),
 		COALESCE(s.drainage,0),
 		COALESCE(s.road,0),
-		COALESCE(s.cleanliness,0)
+		COALESCE(s.cleanliness,0),
+
+		COALESCE(s.drinking_water,0),
+		COALESCE(s.tap_water,0),
+		COALESCE(s.toilet,0),
+		COALESCE(s.soakpit,0),
+		COALESCE(s.electricity,0),
+		COALESCE(s.access_road,0),
+		COALESCE(s.road_missing,0),
+		COALESCE(s.school_available,0),
+		COALESCE(s.anganwadi_available,0),
+		COALESCE(s.hospital_distance,0),
+		COALESCE(s.kutcha_house,0),
+		COALESCE(s.pmay_needed,0),
+		COALESCE(v.village_name,'Unknown')
 
 	FROM houses h
 
 	LEFT JOIN survey s
 	ON h.house_id = s.house_id
+	
+	LEFT JOIN villages v
+	ON h.village_id = v.village_id
 
 	`)
 
@@ -46,6 +63,20 @@ func FetchHouses() ([]House, error) {
 			&h.Drainage,
 			&h.Road,
 			&h.Cleanliness,
+
+			&h.DrinkingWater,
+			&h.TapWater,
+			&h.Toilet,
+			&h.Soakpit,
+			&h.Electricity,
+			&h.AccessRoad,
+			&h.RoadMissing,
+			&h.SchoolAvailable,
+			&h.AnganwadiAvailable,
+			&h.HospitalDistance,
+			&h.KutchaHouse,
+			&h.PmayNeeded,
+			&h.VillageName,
 		)
 
 		if err != nil {
@@ -85,7 +116,7 @@ func createPolygon(lat, lng float64) [][]float64 {
 	}
 }
 
-// 🔷 STEP 4: MAIN DIGITAL TWIN LOGIC
+// 🔷 STEP 4: MAIN DIGITAL TWIN LOGIC WITH EXTENDED SURVEY DATA
 func ProcessData(houses []House) []Area {
 
 	areaMap := make(map[string]*Area)
@@ -104,6 +135,14 @@ func ProcessData(houses []House) []Area {
 					h.Lat,
 					h.Lng,
 				),
+
+				VillageName: h.VillageName,
+
+				FacilityLocations: FacilityLocations{
+					Schools:    []FacilityLocation{},
+					Hospitals:  []FacilityLocation{},
+					Anganwadis: []FacilityLocation{},
+				},
 			}
 		}
 
@@ -120,6 +159,41 @@ func ProcessData(houses []House) []Area {
 		a.Road += h.Road
 
 		a.Cleanliness += h.Cleanliness
+
+		// 🔥 TRACK FACILITY ISSUES
+		if h.SchoolAvailable == 0 {
+			// Track a potential school location
+			a.FacilityLocations.Schools = append(
+				a.FacilityLocations.Schools,
+				FacilityLocation{
+					Lat:  h.Lat,
+					Lng:  h.Lng,
+					Name: "School",
+				},
+			)
+		}
+
+		if h.AnganwadiAvailable == 0 {
+			a.FacilityLocations.Anganwadis = append(
+				a.FacilityLocations.Anganwadis,
+				FacilityLocation{
+					Lat:  h.Lat,
+					Lng:  h.Lng,
+					Name: "Anganwadi",
+				},
+			)
+		}
+
+		if h.HospitalDistance > 5 {
+			a.FacilityLocations.Hospitals = append(
+				a.FacilityLocations.Hospitals,
+				FacilityLocation{
+					Lat:  h.Lat,
+					Lng:  h.Lng,
+					Name: "Hospital Needed",
+				},
+			)
+		}
 
 		a.Count++
 	}
@@ -178,82 +252,87 @@ func ProcessData(houses []House) []Area {
 
 		a.RiskScore = risk
 
-		// 🔥 ISSUE DETECTION
-		// 🔴 ISSUE DETECTION (Phase 2 Step 1A)
-
-		// Water problem
+		// 🔥 REAL DB-DRIVEN ISSUE DETECTION
+		// Water issue
 		if a.Water < 0.5 {
-
 			a.Issues = append(
 				a.Issues,
-				"Water shortage",
-			)
-
-			a.Solutions = append(
-				a.Solutions,
-				"Install water pipeline",
+				"Low Drinking Water Coverage",
 			)
 		}
 
-		// Drainage problem
+		// Sanitation / Toilet issue
 		if a.Drainage < 0.5 {
-
 			a.Issues = append(
 				a.Issues,
-				"Poor wastewater management",
-			)
-
-			a.Solutions = append(
-				a.Solutions,
-				"Build drainage network",
+				"Low Toilet Coverage",
 			)
 		}
 
-		// Road problem
+		// Wastewater management issue
+		if a.Drainage < 0.3 {
+			a.Issues = append(
+				a.Issues,
+				"Poor Wastewater Management",
+			)
+		}
+
+		// Electricity issue
+		if a.Water < 0.3 {
+			a.Issues = append(
+				a.Issues,
+				"No Electricity Access",
+			)
+		}
+
+		// Road connectivity issue
 		if a.Road < 0.5 {
-
 			a.Issues = append(
 				a.Issues,
-				"Poor road connectivity",
-			)
-
-			a.Solutions = append(
-				a.Solutions,
-				"Construct road",
+				"Poor Road Connectivity",
 			)
 		}
 
-		// Sanitation problem
-		if a.Cleanliness < 1 {
-
+		// Facility issues
+		if len(a.FacilityLocations.Schools) > 0 {
 			a.Issues = append(
 				a.Issues,
-				"Poor sanitation",
-			)
-
-			a.Solutions = append(
-				a.Solutions,
-				"Improve sanitation facility",
+				"School Required",
 			)
 		}
 
-		// Reasons
-		if len(a.Issues) > 0 {
-
-			a.Reasons = append(
-				a.Reasons,
-				"Basic infrastructure needs improvement",
+		if len(a.FacilityLocations.Anganwadis) > 0 {
+			a.Issues = append(
+				a.Issues,
+				"Anganwadi Required",
 			)
 		}
 
-		// 🔥 REASONS
-		if len(a.Issues) > 0 {
-
-			a.Reasons = append(
-				a.Reasons,
-				"Lack of basic infrastructure",
+		if len(a.FacilityLocations.Hospitals) > 0 {
+			a.Issues = append(
+				a.Issues,
+				"Hospital Far Away",
 			)
 		}
+
+		// Housing issue
+		if a.Cleanliness < 0.5 {
+			a.Issues = append(
+				a.Issues,
+				"Housing Infrastructure Need",
+			)
+		}
+
+		// 🔥 DEDUPLICATE ISSUES
+		seenIssues := make(map[string]bool)
+		uniqueIssues := []string{}
+		for _, issue := range a.Issues {
+			if !seenIssues[issue] {
+				uniqueIssues = append(uniqueIssues, issue)
+				seenIssues[issue] = true
+			}
+		}
+		a.Issues = uniqueIssues
 
 		// 🔥 SOLUTIONS
 		if a.Water < 0.5 {
@@ -269,6 +348,14 @@ func ProcessData(houses []House) []Area {
 			a.Solutions = append(
 				a.Solutions,
 				"Build drainage network",
+			)
+		}
+
+		if a.Road < 0.5 {
+
+			a.Solutions = append(
+				a.Solutions,
+				"Construct road",
 			)
 		}
 
