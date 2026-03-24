@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 )
 
 func FetchHouses() ([]House, error) {
@@ -11,6 +12,7 @@ func FetchHouses() ([]House, error) {
 	SELECT 
 		h.lat,
 		h.lng,
+		COALESCE(h.village_id,0),
 		h.members,
 
 		COALESCE(s.water,0),
@@ -30,7 +32,9 @@ func FetchHouses() ([]House, error) {
 		COALESCE(s.hospital_distance,0),
 		COALESCE(s.kutcha_house,0),
 		COALESCE(s.pmay_needed,0),
-		COALESCE(v.village_name,'Unknown')
+		COALESCE(v.village_name,'Unknown'),
+		COALESCE(v.lat,h.lat),
+		COALESCE(v.lng,h.lng)
 
 	FROM houses h
 
@@ -57,6 +61,7 @@ func FetchHouses() ([]House, error) {
 		err := rows.Scan(
 			&h.Lat,
 			&h.Lng,
+			&h.VillageID,
 			&h.Members,
 
 			&h.Water,
@@ -77,6 +82,8 @@ func FetchHouses() ([]House, error) {
 			&h.KutchaHouse,
 			&h.PmayNeeded,
 			&h.VillageName,
+			&h.VillageLat,
+			&h.VillageLng,
 		)
 
 		if err != nil {
@@ -117,11 +124,160 @@ func createPolygon(lat, lng float64) [][]float64 {
 }
 
 // 🔷 STEP 4: MAIN DIGITAL TWIN LOGIC WITH EXTENDED SURVEY DATA
-func ProcessData(houses []House) []Area {
+func ProcessData(houses []House) ([]Area, map[string][]IssueLocation, map[string]int) {
 
-	areaMap := make(map[string]*Area)
+	// 🔥 BUILD ISSUE COUNTS DIRECTLY FROM SURVEY VALUES
+	issueCounts := map[string]int{
+		"Low Toilet Coverage":         0,
+		"Low Drinking Water Coverage": 0,
+		"No Electricity Access":       0,
+		"Poor Wastewater Management":  0,
+		"Poor Road Connectivity":      0,
+		"Housing Infrastructure Need": 0,
+		"Anganwadi Gap":               0,
+		"School Gap":                  0,
+	}
+
+	// 🔥 BUILD ISSUE LOCATIONS DIRECTLY FROM HOUSES (NO AREA GROUPING)
+	issueLocations := map[string][]IssueLocation{
+		"Low Toilet Coverage":         {},
+		"Low Drinking Water Coverage": {},
+		"No Electricity Access":       {},
+		"Poor Wastewater Management":  {},
+		"Poor Road Connectivity":      {},
+		"Housing Infrastructure Need": {},
+		"Anganwadi Gap":               {},
+		"School Gap":                  {},
+	}
 
 	for _, h := range houses {
+		lat := h.Lat
+		lng := h.Lng
+
+		// Toilet issue: check only Toilet field
+		if h.Toilet == 0 {
+			issueCounts["Low Toilet Coverage"]++
+			issueLocations["Low Toilet Coverage"] = append(
+				issueLocations["Low Toilet Coverage"],
+				IssueLocation{Lat: lat, Lng: lng},
+			)
+		}
+
+		// Drinking water issue: check only DrinkingWater field
+		if h.DrinkingWater == 0 {
+			issueCounts["Low Drinking Water Coverage"]++
+			issueLocations["Low Drinking Water Coverage"] = append(
+				issueLocations["Low Drinking Water Coverage"],
+				IssueLocation{Lat: lat, Lng: lng},
+			)
+		}
+
+		// Electricity issue: check only Electricity field
+		if h.Electricity == 0 {
+			issueCounts["No Electricity Access"]++
+			issueLocations["No Electricity Access"] = append(
+				issueLocations["No Electricity Access"],
+				IssueLocation{Lat: lat, Lng: lng},
+			)
+		}
+
+		// Wastewater issue: check only Drainage field
+		if h.Drainage == 0 {
+			issueCounts["Poor Wastewater Management"]++
+			issueLocations["Poor Wastewater Management"] = append(
+				issueLocations["Poor Wastewater Management"],
+				IssueLocation{Lat: lat, Lng: lng},
+			)
+		}
+
+		// Road issue: check only AccessRoad field
+		if h.AccessRoad == 0 {
+			issueCounts["Poor Road Connectivity"]++
+			issueLocations["Poor Road Connectivity"] = append(
+				issueLocations["Poor Road Connectivity"],
+				IssueLocation{Lat: lat, Lng: lng},
+			)
+		}
+
+		// Housing issue: check only KutchaHouse field
+		if h.KutchaHouse == 1 {
+			issueCounts["Housing Infrastructure Need"]++
+			issueLocations["Housing Infrastructure Need"] = append(
+				issueLocations["Housing Infrastructure Need"],
+				IssueLocation{Lat: lat, Lng: lng},
+			)
+		}
+
+		// Anganwadi issue
+		if h.AnganwadiAvailable == 0 {
+			issueCounts["Anganwadi Gap"]++
+			issueLocations["Anganwadi Gap"] = append(
+				issueLocations["Anganwadi Gap"],
+				IssueLocation{Lat: lat, Lng: lng},
+			)
+		}
+
+		// School issue
+		if h.SchoolAvailable == 0 {
+			issueCounts["School Gap"]++
+			issueLocations["School Gap"] = append(
+				issueLocations["School Gap"],
+				IssueLocation{Lat: lat, Lng: lng},
+			)
+		}
+	}
+
+	fmt.Println("=== Issue Counts (Direct from Houses) ===")
+	for issueKey, count := range issueCounts {
+		fmt.Printf("%s → %d houses\n", issueKey, count)
+	}
+	fmt.Println("==========================================")
+
+	// 🔥 AREA CLUSTERING LOGIC (SEPARATE FROM ISSUE LOCATIONS)
+	areaMap := make(map[string]*Area)
+	villageStats := make(map[int]*struct {
+		Population          int
+		Households          int
+		MaxSchoolAvailable  int
+		MaxAnganwadiAvail   int
+		HospitalDistanceSum float64
+		HospitalSamples     int
+		VillageName         string
+		VillageLat          float64
+		VillageLng          float64
+	})
+
+	for _, h := range houses {
+
+		if _, exists := villageStats[h.VillageID]; !exists {
+			villageStats[h.VillageID] = &struct {
+				Population          int
+				Households          int
+				MaxSchoolAvailable  int
+				MaxAnganwadiAvail   int
+				HospitalDistanceSum float64
+				HospitalSamples     int
+				VillageName         string
+				VillageLat          float64
+				VillageLng          float64
+			}{
+				VillageName: h.VillageName,
+				VillageLat:  h.VillageLat,
+				VillageLng:  h.VillageLng,
+			}
+		}
+
+		vs := villageStats[h.VillageID]
+		vs.Population += h.Members
+		vs.Households++
+		if h.SchoolAvailable > vs.MaxSchoolAvailable {
+			vs.MaxSchoolAvailable = h.SchoolAvailable
+		}
+		if h.AnganwadiAvailable > vs.MaxAnganwadiAvail {
+			vs.MaxAnganwadiAvail = h.AnganwadiAvailable
+		}
+		vs.HospitalDistanceSum += h.HospitalDistance
+		vs.HospitalSamples++
 
 		id := getAreaID(h.Lat, h.Lng)
 
@@ -137,12 +293,17 @@ func ProcessData(houses []House) []Area {
 				),
 
 				VillageName: h.VillageName,
+				VillageID:   h.VillageID,
 
 				FacilityLocations: FacilityLocations{
 					Schools:    []FacilityLocation{},
 					Hospitals:  []FacilityLocation{},
 					Anganwadis: []FacilityLocation{},
 				},
+
+				FacilityGaps: FacilityGaps{},
+
+				IssueCounts: map[string]int{},
 			}
 		}
 
@@ -159,41 +320,6 @@ func ProcessData(houses []House) []Area {
 		a.Road += h.Road
 
 		a.Cleanliness += h.Cleanliness
-
-		// 🔥 TRACK FACILITY ISSUES
-		if h.SchoolAvailable == 0 {
-			// Track a potential school location
-			a.FacilityLocations.Schools = append(
-				a.FacilityLocations.Schools,
-				FacilityLocation{
-					Lat:  h.Lat,
-					Lng:  h.Lng,
-					Name: "School",
-				},
-			)
-		}
-
-		if h.AnganwadiAvailable == 0 {
-			a.FacilityLocations.Anganwadis = append(
-				a.FacilityLocations.Anganwadis,
-				FacilityLocation{
-					Lat:  h.Lat,
-					Lng:  h.Lng,
-					Name: "Anganwadi",
-				},
-			)
-		}
-
-		if h.HospitalDistance > 5 {
-			a.FacilityLocations.Hospitals = append(
-				a.FacilityLocations.Hospitals,
-				FacilityLocation{
-					Lat:  h.Lat,
-					Lng:  h.Lng,
-					Name: "Hospital Needed",
-				},
-			)
-		}
 
 		a.Count++
 	}
@@ -255,6 +381,7 @@ func ProcessData(houses []House) []Area {
 		// 🔥 REAL DB-DRIVEN ISSUE DETECTION
 		// Water issue
 		if a.Water < 0.5 {
+			a.IssueCounts["Low Drinking Water Coverage"] = a.Count
 			a.Issues = append(
 				a.Issues,
 				"Low Drinking Water Coverage",
@@ -263,6 +390,7 @@ func ProcessData(houses []House) []Area {
 
 		// Sanitation / Toilet issue
 		if a.Drainage < 0.5 {
+			a.IssueCounts["Low Toilet Coverage"] = a.Count
 			a.Issues = append(
 				a.Issues,
 				"Low Toilet Coverage",
@@ -271,6 +399,7 @@ func ProcessData(houses []House) []Area {
 
 		// Wastewater management issue
 		if a.Drainage < 0.3 {
+			a.IssueCounts["Poor Wastewater Management"] = a.Count
 			a.Issues = append(
 				a.Issues,
 				"Poor Wastewater Management",
@@ -279,6 +408,7 @@ func ProcessData(houses []House) []Area {
 
 		// Electricity issue
 		if a.Water < 0.3 {
+			a.IssueCounts["No Electricity Access"] = a.Count
 			a.Issues = append(
 				a.Issues,
 				"No Electricity Access",
@@ -287,40 +417,81 @@ func ProcessData(houses []House) []Area {
 
 		// Road connectivity issue
 		if a.Road < 0.5 {
+			a.IssueCounts["Poor Road Connectivity"] = a.Count
 			a.Issues = append(
 				a.Issues,
 				"Poor Road Connectivity",
 			)
 		}
 
-		// Facility issues
-		if len(a.FacilityLocations.Schools) > 0 {
-			a.Issues = append(
-				a.Issues,
-				"School Required",
-			)
-		}
-
-		if len(a.FacilityLocations.Anganwadis) > 0 {
-			a.Issues = append(
-				a.Issues,
-				"Anganwadi Required",
-			)
-		}
-
-		if len(a.FacilityLocations.Hospitals) > 0 {
-			a.Issues = append(
-				a.Issues,
-				"Hospital Far Away",
-			)
-		}
-
 		// Housing issue
 		if a.Cleanliness < 0.5 {
+			a.IssueCounts["Housing Infrastructure Need"] = a.Count
 			a.Issues = append(
 				a.Issues,
 				"Housing Infrastructure Need",
 			)
+		}
+
+		vs := villageStats[a.VillageID]
+
+		if vs != nil {
+			requiredAnganwadi := int(math.Ceil(float64(vs.Population) / 1000.0))
+			requiredSchool := int(math.Ceil(float64(vs.Households) / 400.0))
+
+			anganwadiGap := requiredAnganwadi - vs.MaxAnganwadiAvail
+			if anganwadiGap < 0 {
+				anganwadiGap = 0
+			}
+
+			schoolGap := requiredSchool - vs.MaxSchoolAvailable
+			if schoolGap < 0 {
+				schoolGap = 0
+			}
+
+			hospitalGap := 0
+			if vs.HospitalSamples > 0 {
+				avgHospitalDistance := vs.HospitalDistanceSum / float64(vs.HospitalSamples)
+				if avgHospitalDistance > 5 {
+					hospitalGap = 1
+				}
+			}
+
+			a.FacilityGaps = FacilityGaps{
+				AnganwadiGap: anganwadiGap,
+				SchoolGap:    schoolGap,
+				HospitalGap:  hospitalGap,
+			}
+
+			if anganwadiGap > 0 {
+				a.Issues = append(a.Issues, "Anganwadi Gap")
+				a.IssueCounts["Anganwadi Gap"] = anganwadiGap
+				a.FacilityLocations.Anganwadis = []FacilityLocation{{
+					Lat:  vs.VillageLat,
+					Lng:  vs.VillageLng,
+					Name: "Anganwadi Needed",
+				}}
+			}
+
+			if schoolGap > 0 {
+				a.Issues = append(a.Issues, "School Gap")
+				a.IssueCounts["School Gap"] = schoolGap
+				a.FacilityLocations.Schools = []FacilityLocation{{
+					Lat:  vs.VillageLat,
+					Lng:  vs.VillageLng,
+					Name: "School Needed",
+				}}
+			}
+
+			if hospitalGap > 0 {
+				a.Issues = append(a.Issues, "Hospital Access Gap")
+				a.IssueCounts["Hospital Access Gap"] = hospitalGap
+				a.FacilityLocations.Hospitals = []FacilityLocation{{
+					Lat:  vs.VillageLat,
+					Lng:  vs.VillageLng,
+					Name: "Hospital Access Gap",
+				}}
+			}
 		}
 
 		// 🔥 DEDUPLICATE ISSUES
@@ -365,5 +536,11 @@ func ProcessData(houses []House) []Area {
 		)
 	}
 
-	return areas
+	fmt.Println("=== Issue Locations Summary ===")
+	for issueKey, coords := range issueLocations {
+		fmt.Printf("%s → %d houses\n", issueKey, len(coords))
+	}
+	fmt.Println("===============================")
+
+	return areas, issueLocations, issueCounts
 }

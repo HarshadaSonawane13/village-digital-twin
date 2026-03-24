@@ -22,21 +22,29 @@ func GetAreas(c *gin.Context) {
 		return
 	}
 
-	areas := ProcessData(houses)
-
-	// Filter by village if provided
 	if village != "" {
-		var filtered []Area
-		for _, area := range areas {
-			if strings.Contains(strings.ToLower(area.VillageName), strings.ToLower(village)) {
-				filtered = append(filtered, area)
+		var filteredHouses []House
+		for _, house := range houses {
+			if strings.Contains(strings.ToLower(house.VillageName), strings.ToLower(village)) {
+				filteredHouses = append(filteredHouses, house)
 			}
 		}
-		c.JSON(http.StatusOK, filtered)
+
+		areas, issueLocations, issueCounts := ProcessData(filteredHouses)
+		c.JSON(http.StatusOK, gin.H{
+			"areas":           areas,
+			"issue_locations": issueLocations,
+			"issue_counts":    issueCounts,
+		})
 		return
 	}
 
-	c.JSON(http.StatusOK, areas)
+	areas, issueLocations, issueCounts := ProcessData(houses)
+	c.JSON(http.StatusOK, gin.H{
+		"areas":           areas,
+		"issue_locations": issueLocations,
+		"issue_counts":    issueCounts,
+	})
 }
 
 // 🔷 SIMULATION API ⭐
@@ -64,7 +72,7 @@ func Simulate(c *gin.Context) {
 		return
 	}
 
-	areas := ProcessData(houses)
+	areas, _, _ := ProcessData(houses)
 
 	// Apply simulation
 	for i := range areas {

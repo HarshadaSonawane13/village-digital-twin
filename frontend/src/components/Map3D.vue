@@ -72,7 +72,7 @@
         @click="selectIssue(issue.label)"
       >
         {{ issue.label }}
-        <span>{{ issue.count }}</span>
+        <span>{{ issue.meta }}</span>
       </button>
 
       <p v-if="!isVillageApplied" class="empty">Select filters and click Apply to load village issues.</p>
@@ -145,7 +145,11 @@ const selectedGpKey = ref("");
 const selectedVillageKey = ref("");
 const viewerRef = ref(null);
 const allAreas = ref([]);
+const issueLocations = ref({});
+const issueCounts = ref({});
 const isVillageApplied = ref(false);
+const markerHoverHandlerRef = ref(null);
+let villageMarker = null;
 
 const MAHARASHTRA_VIEW = {
   lng: 75.7139,
@@ -276,21 +280,16 @@ const villageAreas = computed(() => {
 });
 
 const issueItems = computed(() => {
-  const issueCounter = new Map();
-
-  villageAreas.value.forEach((area) => {
-    const issues = Array.isArray(area.issues) ? area.issues : [];
-    issues.forEach((issue) => {
-      const key = String(issue || "").trim();
-      if (!key) {
-        return;
-      }
-      issueCounter.set(key, (issueCounter.get(key) || 0) + 1);
-    });
-  });
-
-  return [...issueCounter.entries()]
-    .map(([label, count]) => ({ label, count }))
+  // 🔥 USE ISSUE COUNTS DIRECTLY FROM API (NOT CALCULATED FROM AREAS)
+  const counts = issueCounts.value || {};
+  
+  return Object.entries(counts)
+    .filter(([, count]) => count > 0)
+    .map(([label, count]) => ({
+      label,
+      count,
+      meta: count === 1 ? "1 household" : `${count} households`
+    }))
     .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
 });
 
@@ -331,6 +330,21 @@ const incomeScore = computed(() => {
   return Math.round(weighted * 100);
 });
 
+function getVillagePopulation() {
+  return villageAreas.value.reduce((sum, area) => sum + (Number(area.population) || 0), 0);
+}
+
+function getVillageScore() {
+  return Math.round(
+    (
+      sanitationScore.value +
+      waterScore.value +
+      infrastructureScore.value +
+      incomeScore.value
+    ) / 4
+  );
+}
+
 function getBoxColor(category) {
   if (category === "underdeveloped") {
     return Cesium.Color.RED;
@@ -342,28 +356,40 @@ function getBoxColor(category) {
 }
 
 function getIssueColor(issueText) {
-  const text = String(issueText || "").toLowerCase();
+  const issueColors = {
+    "Low Toilet Coverage": Cesium.Color.RED,
+    "Low Drinking Water Coverage": Cesium.Color.BLUE,
+    "No Electricity Access": Cesium.Color.ORANGE,
+    "Poor Wastewater Management": Cesium.Color.YELLOW,
+    "Poor Road Connectivity": Cesium.Color.PURPLE,
+    "Housing Infrastructure Need": Cesium.Color.CYAN
+  };
 
-  if (text.includes("water") || text.includes("drinking")) {
-    return Cesium.Color.BLUE;
+  if (issueColors[issueText]) {
+    return issueColors[issueText];
   }
-  if (text.includes("toilet") || text.includes("sanitation") || text.includes("soakpit") || text.includes("wastewater") || text.includes("drainage")) {
+
+  const text = String(issueText || "").toLowerCase();
+  if (text.includes("toilet") || text.includes("sanitation")) {
     return Cesium.Color.RED;
   }
-  if (text.includes("electricity") || text.includes("power")) {
-    return Cesium.Color.YELLOW;
+  if (text.includes("drinking") || text.includes("water")) {
+    return Cesium.Color.BLUE;
   }
-  if (text.includes("road") || text.includes("connectivity") || text.includes("access road")) {
+  if (text.includes("electricity") || text.includes("power")) {
     return Cesium.Color.ORANGE;
   }
-  if (text.includes("facility") || text.includes("school") || text.includes("anganwadi") || text.includes("hospital")) {
+  if (text.includes("wastewater") || text.includes("drainage")) {
+    return Cesium.Color.YELLOW;
+  }
+  if (text.includes("road") || text.includes("connectivity")) {
     return Cesium.Color.PURPLE;
   }
   if (text.includes("housing") || text.includes("pmay") || text.includes("kutcha")) {
-    return Cesium.Color.HOTPINK;
+    return Cesium.Color.CYAN;
   }
 
-  return Cesium.Color.CYAN;
+  return Cesium.Color.YELLOW;
 }
 
 function toPolygonHeights(coordinates) {
@@ -385,6 +411,23 @@ function toPolygonHeights(coordinates) {
   });
 
   return elevated;
+}
+
+function toBoundaryFlat(coordinates) {
+  if (!Array.isArray(coordinates) || coordinates.length < 3) {
+    return [];
+  }
+
+  const flat = [];
+  coordinates.forEach((point) => {
+    const lng = Number(point?.[0]);
+    const lat = Number(point?.[1]);
+    if (Number.isFinite(lng) && Number.isFinite(lat)) {
+      flat.push(lng, lat);
+    }
+  });
+
+  return flat;
 }
 
 function addPopulationBoxes(areas) {
@@ -423,151 +466,208 @@ function addPopulationBoxes(areas) {
   });
 }
 
-function addIssuePolygons(issueName, areas) {
+function highlightIssue(issueName, areas) {
   const viewer = viewerRef.value;
-  const selectedIssueText = String(issueName || "").toLowerCase();
+  if (!viewer) {
+    return;
+  }
 
-  areas.forEach((area) => {
-    const issues = Array.isArray(area.issues) ? area.issues : [];
-    const hasIssue = selectedIssueText && issues.some((issue) => String(issue).toLowerCase() === selectedIssueText);
+  // 🔥 CLEAR PREVIOUS ISSUE SQUARES
+  viewer.entities.values
+    .filter((entity) => entity.name === "issue-square")
+    .forEach((entity) => viewer.entities.remove(entity));
 
-    if (!hasIssue) {
+  if (!issueName) {
+    return;
+  }
+
+  // 🔥 RENDER SQUARES FROM DATABASE COORDINATES ONLY
+  const issueText = String(issueName);
+  const color = issueColor(issueText);
+  const coords = Array.isArray(issueLocations.value?.[issueText])
+    ? issueLocations.value[issueText]
+    : [];
+
+  coords.forEach((point) => {
+    const lat = Number(point?.lat);
+    const lng = Number(point?.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
       return;
     }
-
-    const elevatedPolygon = toPolygonHeights(area.coordinates);
-    if (elevatedPolygon.length < 9) {
-      return;
-    }
-
-    const fillColor = getIssueColor(issueName);
 
     viewer.entities.add({
-      name: `${issueName} - ${area.area_id}`,
+      name: "issue-square",
       polygon: {
-        hierarchy: Cesium.Cartesian3.fromDegreesArrayHeights(elevatedPolygon),
-        perPositionHeight: true,
-        material: fillColor.withAlpha(0.35),
+        hierarchy: Cesium.Cartesian3.fromDegreesArray([
+          lng - 0.00012, lat - 0.00012,
+          lng + 0.00012, lat - 0.00012,
+          lng + 0.00012, lat + 0.00012,
+          lng - 0.00012, lat + 0.00012
+        ]),
+        material: color.withAlpha(0.35),
         outline: true,
-        outlineColor: fillColor,
-        classificationType: Cesium.ClassificationType.BOTH
-      },
-      properties: {
-        ...area,
-        highlightedIssue: issueName,
-        entityType: "issue"
+        outlineColor: color
       }
     });
   });
+
+  console.log(`[${issueText}] ${coords.length} houses highlighted`);
+
+  if (!coords.length) {
+    return;
+  }
+
+  const focus = coords[0];
+  const lng = Number(focus?.lng);
+  const lat = Number(focus?.lat);
+  if (!Number.isFinite(lng) || !Number.isFinite(lat)) {
+    return;
+  }
+
+  viewer.camera.flyTo({
+    destination: Cesium.Cartesian3.fromDegrees(lng, lat, 1400),
+    orientation: {
+      heading: 0,
+      pitch: Cesium.Math.toRadians(-90),
+      roll: 0
+    },
+    duration: 1
+  });
+}
+
+function issueColor(issue) {
+  const colors = {
+    "Low Toilet Coverage": Cesium.Color.RED,
+    "Low Drinking Water Coverage": Cesium.Color.BLUE,
+    "No Electricity Access": Cesium.Color.ORANGE,
+    "Poor Wastewater Management": Cesium.Color.YELLOW,
+    "Poor Road Connectivity": Cesium.Color.PURPLE,
+    "Housing Infrastructure Need": Cesium.Color.CYAN
+  };
+
+  return colors[issue] || Cesium.Color.WHITE;
 }
 
 function addFacilityMarkers(areas) {
   const viewer = viewerRef.value;
+  const markerKeys = new Set();
+
+  const addMarker = (lat, lng, type, color, text) => {
+    const nLat = Number(lat);
+    const nLng = Number(lng);
+    if (!Number.isFinite(nLat) || !Number.isFinite(nLng)) {
+      return;
+    }
+
+    const markerKey = `${type}:${nLat.toFixed(6)}:${nLng.toFixed(6)}`;
+    if (markerKeys.has(markerKey)) {
+      return;
+    }
+    markerKeys.add(markerKey);
+
+    viewer.entities.add({
+      position: Cesium.Cartesian3.fromDegrees(nLng, nLat, 100),
+      point: {
+        pixelSize: 8,
+        color,
+        outlineColor: Cesium.Color.WHITE,
+        outlineWidth: 1
+      },
+      label: {
+        text,
+        fillColor: Cesium.Color.WHITE,
+        font: "12px sans-serif",
+        horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+        verticalOrigin: Cesium.VerticalOrigin.TOP,
+        pixelOffset: new Cesium.Cartesian2(0, 12)
+      },
+      properties: { entityType: "facility", facilityType: type }
+    });
+  };
 
   areas.forEach((area) => {
     const facilities = area.facility_locations || {};
 
     if (Array.isArray(facilities.schools) && facilities.schools.length > 0) {
       facilities.schools.forEach((school) => {
-        if (school && school.lat && school.lng) {
-          viewer.entities.add({
-            position: Cesium.Cartesian3.fromDegrees(school.lng, school.lat, 100),
-            point: {
-              pixelSize: 8,
-              color: Cesium.Color.PURPLE,
-              outlineColor: Cesium.Color.WHITE,
-              outlineWidth: 1
-            },
-            label: {
-              text: "School Needed",
-              fillColor: Cesium.Color.WHITE,
-              font: "12px sans-serif",
-              horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
-              verticalOrigin: Cesium.VerticalOrigin.TOP,
-              pixelOffset: new Cesium.Cartesian2(0, 12)
-            },
-            properties: { entityType: "facility", facilityType: "school" }
-          });
+        if (school) {
+          addMarker(school.lat, school.lng, "school", Cesium.Color.PURPLE, "School Needed");
         }
       });
     }
 
     if (Array.isArray(facilities.anganwadis) && facilities.anganwadis.length > 0) {
       facilities.anganwadis.forEach((anganwadi) => {
-        if (anganwadi && anganwadi.lat && anganwadi.lng) {
-          viewer.entities.add({
-            position: Cesium.Cartesian3.fromDegrees(anganwadi.lng, anganwadi.lat, 100),
-            point: {
-              pixelSize: 8,
-              color: Cesium.Color.HOTPINK,
-              outlineColor: Cesium.Color.WHITE,
-              outlineWidth: 1
-            },
-            label: {
-              text: "Anganwadi Needed",
-              fillColor: Cesium.Color.WHITE,
-              font: "12px sans-serif",
-              horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
-              verticalOrigin: Cesium.VerticalOrigin.TOP,
-              pixelOffset: new Cesium.Cartesian2(0, 12)
-            },
-            properties: { entityType: "facility", facilityType: "anganwadi" }
-          });
+        if (anganwadi) {
+          addMarker(anganwadi.lat, anganwadi.lng, "anganwadi", Cesium.Color.HOTPINK, "Anganwadi Needed");
         }
       });
     }
 
     if (Array.isArray(facilities.hospitals) && facilities.hospitals.length > 0) {
       facilities.hospitals.forEach((hospital) => {
-        if (hospital && hospital.lat && hospital.lng) {
-          viewer.entities.add({
-            position: Cesium.Cartesian3.fromDegrees(hospital.lng, hospital.lat, 100),
-            point: {
-              pixelSize: 8,
-              color: Cesium.Color.CYAN,
-              outlineColor: Cesium.Color.WHITE,
-              outlineWidth: 1
-            },
-            label: {
-              text: "Hospital Far",
-              fillColor: Cesium.Color.WHITE,
-              font: "12px sans-serif",
-              horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
-              verticalOrigin: Cesium.VerticalOrigin.TOP,
-              pixelOffset: new Cesium.Cartesian2(0, 12)
-            },
-            properties: { entityType: "facility", facilityType: "hospital" }
-          });
+        if (hospital) {
+          addMarker(hospital.lat, hospital.lng, "hospital", Cesium.Color.CYAN, "Hospital Access Gap");
         }
       });
     }
   });
 }
 
-function addVillageMarker(village) {
+function createVillageMarker(village) {
   const viewer = viewerRef.value;
   if (!viewer || !village) {
     return;
   }
 
-  viewer.entities.add({
-    position: Cesium.Cartesian3.fromDegrees(village.lng, village.lat, 200),
-    point: {
-      pixelSize: 12,
-      color: Cesium.Color.RED,
-      outlineColor: Cesium.Color.WHITE,
-      outlineWidth: 2
+  if (villageMarker) {
+    viewer.entities.remove(villageMarker);
+    villageMarker = null;
+  }
+
+  const villageName = String(village.village_name || village.label || "Village");
+  const population = getVillagePopulation();
+
+  villageMarker = viewer.entities.add({
+    name: "village-marker",
+    position: Cesium.Cartesian3.fromDegrees(village.lng, village.lat),
+    billboard: {
+      image: "/marker-red.png",
+      scale: 0.05,
+      verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+      disableDepthTestDistance: Number.POSITIVE_INFINITY
     },
     label: {
-      text: village.label,
-      fillColor: Cesium.Color.WHITE,
-      font: "14px sans-serif bold",
-      horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+      text: `${villageName}\nPopulation: ${population}`,
+      show: false,
+      font: "14px sans-serif",
+      style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+      outlineWidth: 2,
       verticalOrigin: Cesium.VerticalOrigin.TOP,
-      pixelOffset: new Cesium.Cartesian2(0, 20)
+      pixelOffset: new Cesium.Cartesian2(0, -30),
+      fillColor: Cesium.Color.WHITE,
+      showBackground: true,
+      backgroundColor: Cesium.Color.BLACK,
+      disableDepthTestDistance: Number.POSITIVE_INFINITY
     },
     properties: { entityType: "village" }
   });
+
+  if (markerHoverHandlerRef.value) {
+    markerHoverHandlerRef.value.destroy();
+    markerHoverHandlerRef.value = null;
+  }
+
+  const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+  handler.setInputAction((movement) => {
+    const pickedObject = viewer.scene.pick(movement.endPosition);
+    if (!villageMarker || !villageMarker.label) {
+      return;
+    }
+    villageMarker.label.show = Boolean(pickedObject && pickedObject.id === villageMarker);
+  }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+
+  markerHoverHandlerRef.value = handler;
 }
 
 function renderSceneData() {
@@ -576,19 +676,18 @@ function renderSceneData() {
     return;
   }
 
+  // 🔥 CLEAR ALL ENTITIES INCLUDING ISSUE SQUARES
   viewer.entities.removeAll();
 
-  const areas = villageAreas.value;
-  if (!areas.length) {
+  if (!isVillageApplied.value || !selectedVillage.value) {
     return;
   }
 
-  addPopulationBoxes(areas);
-  addFacilityMarkers(areas);
-  addVillageMarker(selectedVillage.value);
-  
+  const areas = villageAreas.value;
+  createVillageMarker(selectedVillage.value);
+
   if (selectedIssue.value) {
-    addIssuePolygons(selectedIssue.value, areas);
+    highlightIssue(selectedIssue.value);
   }
 }
 
@@ -602,14 +701,14 @@ function flyToVillage() {
     destination: Cesium.Cartesian3.fromDegrees(
       selectedVillage.value.lng,
       selectedVillage.value.lat,
-      3800
+      1800
     ),
     orientation: {
-      heading: Cesium.Math.toRadians(0),
-      pitch: Cesium.Math.toRadians(-52),
+      heading: 0,
+      pitch: Cesium.Math.toRadians(-90),
       roll: 0
     },
-    duration: 1.8
+    duration: 1.2
   });
 }
 
@@ -639,7 +738,7 @@ function selectIssue(issue) {
     return;
   }
   selectedIssue.value = issue;
-  renderSceneData();
+  highlightIssue(issue);
 }
 
 async function applyFilters() {
@@ -650,15 +749,21 @@ async function applyFilters() {
   try {
     const villageName = selectedVillage.value?.label?.split(" (")[0] || "";
     const response = await fetch(`http://localhost:8080/areas?village=${encodeURIComponent(villageName)}`);
-    const data = await response.json();
-    allAreas.value = Array.isArray(data) ? data : [];
+    const payload = await response.json();
+    allAreas.value = Array.isArray(payload?.areas) ? payload.areas : [];
+    issueLocations.value = payload?.issue_locations || {};
+    issueCounts.value = payload?.issue_counts || {};
   } catch (error) {
     console.error("Failed to fetch village data:", error);
+    allAreas.value = [];
+    issueLocations.value = {};
+    issueCounts.value = {};
   }
 
-  isVillageApplied.value = true;
   selectedIssue.value = null;
   selectedArea.value = null;
+  viewerRef.value.entities.removeAll();
+  isVillageApplied.value = true;
   flyToVillage();
   renderSceneData();
 }
@@ -688,18 +793,21 @@ function onGpChange() {
 }
 
 function resetView() {
-  selectedDistrictKey.value = "";
-  selectedTalukaKey.value = "";
-  selectedGpKey.value = "";
-  selectedVillageKey.value = "";
   selectedIssue.value = null;
   selectedArea.value = null;
-  isVillageApplied.value = false;
 
   if (viewerRef.value) {
     viewerRef.value.entities.removeAll();
   }
 
+  if (selectedVillage.value) {
+    isVillageApplied.value = true;
+    createVillageMarker(selectedVillage.value);
+    flyToVillage();
+    return;
+  }
+
+  isVillageApplied.value = false;
   flyToMaharashtra();
 }
 
@@ -726,8 +834,10 @@ onMounted(async () => {
   flyToMaharashtra();
 
   const response = await fetch("http://localhost:8080/areas");
-  const data = await response.json();
-  allAreas.value = Array.isArray(data) ? data : [];
+  const payload = await response.json();
+  allAreas.value = Array.isArray(payload?.areas) ? payload.areas : [];
+  issueLocations.value = payload?.issue_locations || {};
+  issueCounts.value = payload?.issue_counts || {};
 
   renderSceneData();
 

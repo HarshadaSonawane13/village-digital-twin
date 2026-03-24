@@ -1,8 +1,11 @@
 package main
 
 type House struct {
-	Lat float64
-	Lng float64
+	Lat        float64
+	Lng        float64
+	VillageID  int
+	VillageLat float64
+	VillageLng float64
 
 	Members int
 
@@ -27,6 +30,12 @@ type House struct {
 	VillageName        string
 }
 
+type FacilityGaps struct {
+	AnganwadiGap int `json:"anganwadi_gap"`
+	SchoolGap    int `json:"school_gap"`
+	HospitalGap  int `json:"hospital_gap"`
+}
+
 type FacilityLocation struct {
 	Lat  float64 `json:"lat"`
 	Lng  float64 `json:"lng"`
@@ -39,8 +48,14 @@ type FacilityLocations struct {
 	Anganwadis []FacilityLocation `json:"anganwadis"`
 }
 
+type IssueLocation struct {
+	Lat float64 `json:"lat"`
+	Lng float64 `json:"lng"`
+}
+
 type Area struct {
-	AreaID string `json:"area_id"`
+	AreaID    string `json:"area_id"`
+	VillageID int    `json:"-"`
 
 	Coordinates [][]float64 `json:"coordinates"`
 
@@ -69,6 +84,8 @@ type Area struct {
 	Count int `json:"count"`
 
 	FacilityLocations FacilityLocations `json:"facility_locations"`
+	FacilityGaps      FacilityGaps      `json:"facility_gaps"`
+	IssueCounts       map[string]int    `json:"issue_counts"`
 
 	VillageName string `json:"village_name"`
 }
