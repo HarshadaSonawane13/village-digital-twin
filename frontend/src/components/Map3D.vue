@@ -84,6 +84,14 @@
         <h3>{{ mapHeaderTitle }}</h3>
       </div>
       <div id="cesiumContainer"></div>
+      <div
+        v-if="villageTooltip.visible"
+        class="village-tooltip"
+        :style="{ left: `${villageTooltip.left}px`, top: `${villageTooltip.top}px` }"
+      >
+        <p class="village-tooltip-title">{{ villageTooltip.name }}</p>
+        <p class="village-tooltip-text">Population: {{ villageTooltip.population }}</p>
+      </div>
     </main>
 
     <aside class="right-panel card-panel">
@@ -150,6 +158,13 @@ const issueCounts = ref({});
 const facilitiesData = ref([]);
 const isVillageApplied = ref(false);
 const markerHoverHandlerRef = ref(null);
+const villageTooltip = ref({
+  visible: false,
+  left: 0,
+  top: 0,
+  name: "",
+  population: ""
+});
 let villageMarker = null;
 
 const MAHARASHTRA_VIEW = {
@@ -460,7 +475,7 @@ function drawAffectedHouse(lat, lng, issue) {
     name: "issue-house-walls",
     position: position,
     box: {
-      dimensions: new Cesium.Cartesian3(8, 8, 5),
+      dimensions: new Cesium.Cartesian3(9, 9, 6),
       material: Cesium.Color.fromCssColorString("#f5d7b2")
     }
   });
@@ -470,10 +485,24 @@ function drawAffectedHouse(lat, lng, issue) {
     name: "issue-house-roof",
     position: Cesium.Cartesian3.fromDegrees(lng, lat, 4),
     box: {
-      dimensions: new Cesium.Cartesian3(9, 9, 3),
+      dimensions: new Cesium.Cartesian3(10, 10, 3.5),
       material: roofColor
     }
   });
+}
+
+function showVillageTooltip(villageName, population, position) {
+  villageTooltip.value = {
+    visible: true,
+    left: position.x,
+    top: position.y,
+    name: String(villageName || "").toUpperCase(),
+    population: Number(population || 0).toLocaleString("en-IN")
+  };
+}
+
+function hideVillageTooltip() {
+  villageTooltip.value.visible = false;
 }
 
 function highlightIssue(issueName, areas) {
@@ -484,7 +513,7 @@ function highlightIssue(issueName, areas) {
 
   // Remove previous issue houses
   viewer.entities.values
-    .filter((entity) => entity.name === "issue-house-walls" || entity.name === "issue-house-roof")
+    .filter((entity) => entity.name === "issue-house-walls" || entity.name === "issue-house-roof" || entity.name === "issue-house-marker")
     .forEach((entity) => viewer.entities.remove(entity));
 
   if (!issueName) {
@@ -726,6 +755,7 @@ function addVillageMarker(village) {
   if (villageMarker) {
     viewer.entities.remove(villageMarker);
     villageMarker = null;
+    hideVillageTooltip();
   }
 
   const villageName = String(village.village_name || village.label || village.name || "Village");
@@ -738,7 +768,10 @@ function addVillageMarker(village) {
       image: "/marker-red.png",
       width: 38,
       height: 38,
-      verticalOrigin: Cesium.VerticalOrigin.BOTTOM
+      verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+      horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+      heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+      disableDepthTestDistance: Number.POSITIVE_INFINITY
     },
     label: {
       text: `${villageName}\nPopulation: ${population}`,
@@ -760,8 +793,10 @@ function addVillageMarker(village) {
     const picked = viewer.scene.pick(movement.endPosition);
     if (picked && picked.id === villageMarker) {
       villageMarker.label.show = true;
+      showVillageTooltip(villageName, population, movement.endPosition);
     } else {
       villageMarker.label.show = false;
+      hideVillageTooltip();
     }
   }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
 }
@@ -1078,6 +1113,50 @@ onMounted(async () => {
   bottom: 16px;
   z-index: 8;
   overflow: hidden;
+}
+
+.village-tooltip {
+  position: absolute;
+  z-index: 30;
+  pointer-events: none;
+  transform: translate(-50%, calc(-100% - 22px));
+  min-width: 260px;
+  max-width: 320px;
+  padding: 16px 20px;
+  border-radius: 16px;
+  background: #f7f8fa;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.18);
+  border: 1px solid rgba(210, 214, 220, 0.95);
+}
+
+.village-tooltip::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -10px;
+  width: 18px;
+  height: 18px;
+  transform: translateX(-50%) rotate(45deg);
+  background: #f7f8fa;
+  border-right: 1px solid rgba(210, 214, 220, 0.95);
+  border-bottom: 1px solid rgba(210, 214, 220, 0.95);
+}
+
+.village-tooltip-title {
+  margin: 0;
+  font-size: 40px;
+  line-height: 1;
+  font-weight: 800;
+  letter-spacing: 0.8px;
+  color: #0a3760;
+  text-transform: uppercase;
+}
+
+.village-tooltip-text {
+  margin: 12px 0 0;
+  font-size: 22px;
+  line-height: 1.2;
+  color: #34363b;
 }
 
 .map-header {
