@@ -147,6 +147,7 @@ const viewerRef = ref(null);
 const allAreas = ref([]);
 const issueLocations = ref({});
 const issueCounts = ref({});
+const facilitiesData = ref([]);
 const isVillageApplied = ref(false);
 const markerHoverHandlerRef = ref(null);
 let villageMarker = null;
@@ -548,69 +549,179 @@ function issueColor(issue) {
   return colors[issue] || Cesium.Color.WHITE;
 }
 
-function addFacilityMarkers(areas) {
+function clearFacilityShapes() {
   const viewer = viewerRef.value;
-  const markerKeys = new Set();
+  if (!viewer) {
+    return;
+  }
 
-  const addMarker = (lat, lng, type, color, text) => {
-    const nLat = Number(lat);
-    const nLng = Number(lng);
-    if (!Number.isFinite(nLat) || !Number.isFinite(nLng)) {
+  viewer.entities.values
+    .filter((entity) => {
+      const entityType = entity?.properties?.entityType?.getValue?.();
+      return entity?.name === "facility" || entity?.name === "facility-marker" || entityType === "facility-shape" || entityType === "facility-marker" || entityType === "facility";
+    })
+    .forEach((entity) => viewer.entities.remove(entity));
+}
+
+const facilityIconCache = new Map();
+const facilityEmojiCache = new Map();
+
+function getCircularFacilityIcon(imagePath) {
+  if (facilityIconCache.has(imagePath)) {
+    return facilityIconCache.get(imagePath);
+  }
+
+  const iconPromise = new Promise((resolve) => {
+    const img = new Image();
+
+    img.onload = () => {
+      const size = 512;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d");
+
+      if (!ctx) {
+        resolve(imagePath);
+        return;
+      }
+
+      ctx.clearRect(0, 0, size, size);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+
+      // Base circle to keep marker visible on satellite imagery.
+      ctx.beginPath();
+      ctx.arc(size / 2, size / 2, size / 2 - 4, 0, Math.PI * 2);
+      ctx.closePath();
+      ctx.fillStyle = "#ffffff";
+      ctx.fill();
+      ctx.lineWidth = 8;
+      ctx.strokeStyle = "#8a8f98";
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(size / 2, size / 2, size / 2 - 22, 0, Math.PI * 2);
+      ctx.closePath();
+      ctx.clip();
+
+      const inset = 56;
+      const drawSize = size - inset * 2;
+      ctx.drawImage(img, inset, inset, drawSize, drawSize);
+      resolve(canvas.toDataURL("image/png"));
+    };
+
+    img.onerror = () => resolve(imagePath);
+    img.src = imagePath;
+  });
+
+  facilityIconCache.set(imagePath, iconPromise);
+  return iconPromise;
+}
+
+function getEmojiIcon(emoji) {
+  if (facilityEmojiCache.has(emoji)) {
+    return facilityEmojiCache.get(emoji);
+  }
+
+  const iconPromise = new Promise((resolve) => {
+    const size = 512;
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d");
+
+    if (!ctx) {
+      resolve("");
       return;
     }
 
-    const markerKey = `${type}:${nLat.toFixed(6)}:${nLng.toFixed(6)}`;
-    if (markerKeys.has(markerKey)) {
+    ctx.clearRect(0, 0, size, size);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+
+    ctx.font = "380px 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(emoji, size / 2, size / 2 + 20);
+
+    resolve(canvas.toDataURL("image/png"));
+  });
+
+  facilityEmojiCache.set(emoji, iconPromise);
+  return iconPromise;
+}
+
+async function addFacilityMarker(f) {
+  const viewer = viewerRef.value;
+  if (!viewer) {
+    return;
+  }
+
+  let markerEmoji = "";
+
+  if (f.type === "school") {
+    markerEmoji = "🏫";
+  } else if (f.type === "hospital") {
+    markerEmoji = "🏨";
+  } else if (f.type === "water_tank") {
+    markerEmoji = "💧";
+  } else if (f.type === "mobile_tower") {
+    markerEmoji = "📡";
+  } else {
+    return;
+  }
+
+  const position = Cesium.Cartesian3.fromDegrees(Number(f.lng), Number(f.lat));
+  const emojiIconPath = await getEmojiIcon(markerEmoji);
+
+  viewer.entities.add({
+    name: "facility",
+    position: position,
+    billboard: {
+      image: emojiIconPath,
+      width: 34,
+      height: 34,
+      verticalOrigin: Cesium.VerticalOrigin.CENTER,
+      horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+      heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+      disableDepthTestDistance: Number.POSITIVE_INFINITY
+    },
+    label: {
+      text: f.name,
+      font: "11px sans-serif",
+      fillColor: Cesium.Color.WHITE,
+      outlineColor: Cesium.Color.BLACK,
+      outlineWidth: 2,
+      style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+      pixelOffset: new Cesium.Cartesian2(0, -35)
+    }
+  });
+}
+
+function renderFacilities(facilities) {
+  const viewer = viewerRef.value;
+  if (!viewer) {
+    return;
+  }
+
+  clearFacilityShapes();
+
+  if (!facilities) {
+    return;
+  }
+
+  (Array.isArray(facilities) ? facilities : []).forEach((f) => {
+    const lat = Number(f?.lat);
+    const lng = Number(f?.lng);
+    const type = String(f?.type || "").toLowerCase();
+
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || !type) {
       return;
     }
-    markerKeys.add(markerKey);
 
-    viewer.entities.add({
-      position: Cesium.Cartesian3.fromDegrees(nLng, nLat, 100),
-      point: {
-        pixelSize: 8,
-        color,
-        outlineColor: Cesium.Color.WHITE,
-        outlineWidth: 1
-      },
-      label: {
-        text,
-        fillColor: Cesium.Color.WHITE,
-        font: "12px sans-serif",
-        horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
-        verticalOrigin: Cesium.VerticalOrigin.TOP,
-        pixelOffset: new Cesium.Cartesian2(0, 12)
-      },
-      properties: { entityType: "facility", facilityType: type }
-    });
-  };
-
-  areas.forEach((area) => {
-    const facilities = area.facility_locations || {};
-
-    if (Array.isArray(facilities.schools) && facilities.schools.length > 0) {
-      facilities.schools.forEach((school) => {
-        if (school) {
-          addMarker(school.lat, school.lng, "school", Cesium.Color.PURPLE, "School Needed");
-        }
-      });
-    }
-
-    if (Array.isArray(facilities.anganwadis) && facilities.anganwadis.length > 0) {
-      facilities.anganwadis.forEach((anganwadi) => {
-        if (anganwadi) {
-          addMarker(anganwadi.lat, anganwadi.lng, "anganwadi", Cesium.Color.HOTPINK, "Anganwadi Needed");
-        }
-      });
-    }
-
-    if (Array.isArray(facilities.hospitals) && facilities.hospitals.length > 0) {
-      facilities.hospitals.forEach((hospital) => {
-        if (hospital) {
-          addMarker(hospital.lat, hospital.lng, "hospital", Cesium.Color.CYAN, "Hospital Access Gap");
-        }
-      });
-    }
+    const facility = { lat, lng, type, name: f.name || "" };
+    addFacilityMarker(facility);
   });
 }
 
@@ -685,6 +796,7 @@ function renderSceneData() {
 
   const areas = villageAreas.value;
   createVillageMarker(selectedVillage.value);
+  renderFacilities(facilitiesData.value);
 
   if (selectedIssue.value) {
     highlightIssue(selectedIssue.value);
@@ -753,11 +865,13 @@ async function applyFilters() {
     allAreas.value = Array.isArray(payload?.areas) ? payload.areas : [];
     issueLocations.value = payload?.issue_locations || {};
     issueCounts.value = payload?.issue_counts || {};
+    facilitiesData.value = Array.isArray(payload?.facilities) ? payload.facilities : [];
   } catch (error) {
     console.error("Failed to fetch village data:", error);
     allAreas.value = [];
     issueLocations.value = {};
     issueCounts.value = {};
+    facilitiesData.value = [];
   }
 
   selectedIssue.value = null;
@@ -766,6 +880,7 @@ async function applyFilters() {
   isVillageApplied.value = true;
   flyToVillage();
   renderSceneData();
+  renderFacilities(facilitiesData.value);
 }
 
 function onDistrictChange() {
@@ -838,6 +953,7 @@ onMounted(async () => {
   allAreas.value = Array.isArray(payload?.areas) ? payload.areas : [];
   issueLocations.value = payload?.issue_locations || {};
   issueCounts.value = payload?.issue_counts || {};
+  facilitiesData.value = Array.isArray(payload?.facilities) ? payload.facilities : [];
 
   renderSceneData();
 

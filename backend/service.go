@@ -3,7 +3,39 @@ package main
 import (
 	"fmt"
 	"math"
+	"strings"
 )
+
+func GetFacilities(village string) ([]Facility, error) {
+	query := `
+		SELECT name, type, latitude, longitude
+		FROM facilities
+	`
+	args := []any{}
+
+	village = strings.TrimSpace(village)
+	if village != "" {
+		query += " WHERE village = ?"
+		args = append(args, village)
+	}
+
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var list []Facility
+	for rows.Next() {
+		var f Facility
+		if err := rows.Scan(&f.Name, &f.Type, &f.Lat, &f.Lng); err != nil {
+			return nil, err
+		}
+		list = append(list, f)
+	}
+
+	return list, nil
+}
 
 func FetchHouses() ([]House, error) {
 

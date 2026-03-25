@@ -31,19 +31,31 @@ func GetAreas(c *gin.Context) {
 		}
 
 		areas, issueLocations, issueCounts := ProcessData(filteredHouses)
+		facilities, facilityErr := GetFacilities(village)
+		if facilityErr != nil {
+			log.Println("ERROR GetFacilities:", facilityErr)
+			facilities = []Facility{}
+		}
 		c.JSON(http.StatusOK, gin.H{
 			"areas":           areas,
 			"issue_locations": issueLocations,
 			"issue_counts":    issueCounts,
+			"facilities":      facilities,
 		})
 		return
 	}
 
 	areas, issueLocations, issueCounts := ProcessData(houses)
+	facilities, facilityErr := GetFacilities("")
+	if facilityErr != nil {
+		log.Println("ERROR GetFacilities:", facilityErr)
+		facilities = []Facility{}
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"areas":           areas,
 		"issue_locations": issueLocations,
 		"issue_counts":    issueCounts,
+		"facilities":      facilities,
 	})
 }
 

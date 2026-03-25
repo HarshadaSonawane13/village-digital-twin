@@ -53,6 +53,13 @@ type IssueLocation struct {
 	Lng float64 `json:"lng"`
 }
 
+type Facility struct {
+	Name string  `json:"name"`
+	Type string  `json:"type"`
+	Lat  float64 `json:"lat"`
+	Lng  float64 `json:"lng"`
+}
+
 type Area struct {
 	AreaID    string `json:"area_id"`
 	VillageID int    `json:"-"`
