@@ -115,26 +115,92 @@
     </main>
 
     <aside class="right-panel card-panel">
-      <template v-if="selectedIssue === 'No Electricity Access'">
-        <h2>Electricity Solution Details</h2>
-        <p class="solution-total"><b>Total affected houses:</b> {{ electricityDetails.length }}</p>
+      <!-- VILLAGE SUMMARY (default when no issue selected) -->
+      <template v-if="isVillageApplied && !selectedIssue">
+        <h2>Village Summary – {{ villageSummary.name }}</h2>
+        
+        <div class="summary-card">
+          <p class="summary-stat"><b>Total Houses:</b> {{ villageSummary.totalHouses }}</p>
+          <p class="summary-stat"><b>Population:</b> {{ villageSummary.population }}</p>
+        </div>
+        
+        <div class="summary-card facilities-card">
+          <p class="facilities-title"><b>Facilities Available:</b></p>
+          <p class="facility-item">School: {{ villageSummary.facilities.school }}</p>
+          <p class="facility-item">Anganwadi: {{ villageSummary.facilities.anganwadi }}</p>
+          <p class="facility-item">Hospital: {{ villageSummary.facilities.hospital }}</p>
+          <p class="facility-item">Water Tank: {{ villageSummary.facilities.water_tank }}</p>
+          <p class="facility-item">Mobile Tower: {{ villageSummary.facilities.mobile_tower }}</p>
+        </div>
+      </template>
+      
+      <template v-else-if="isVillageApplied && selectedIssue">
+        <h2>{{ issueAnalysis.title }}</h2>
 
-        <div v-if="electricityDetails.length" class="electricity-list">
-          <div v-for="item in electricityDetails" :key="item.house_id" class="electricity-item">
-            <p class="electricity-item-title">House {{ item.house_id }}</p>
-            <p>Distance: {{ formatMeters(item.distance_meters) }}</p>
-            <p>Poles required: {{ item.poles_required }}</p>
-            <p>Solution: {{ item.solution_type }}</p>
+        <div class="analysis-card">
+          <h3 class="analysis-card-title">Impact Summary</h3>
+          <div class="impact-grid">
+            <div>
+              <p class="impact-label">Affected Houses</p>
+              <p class="impact-value">{{ issueAnalysis.affectedHouses }}</p>
+            </div>
+            <div>
+              <p class="impact-label">Affected Population</p>
+              <p class="impact-value">{{ issueAnalysis.affectedPopulation }} people</p>
+            </div>
+          </div>
+          <div class="impact-row">
+            <div>
+              <p class="impact-label">Coverage Gap</p>
+              <p class="impact-value">{{ issueAnalysis.gapPercent }}%</p>
+            </div>
+            <span class="priority-badge" :class="issueAnalysis.priorityClass">{{ issueAnalysis.priority }}</span>
           </div>
         </div>
-        <p v-else class="empty">No electricity solution data available for current village.</p>
+
+        <div class="analysis-card">
+          <h3 class="analysis-card-title">Coverage Visualization</h3>
+          <p class="analysis-subtitle">Electricity Coverage</p>
+          <div class="coverage-chart-wrap">
+            <div class="coverage-chart" :style="coverageChartStyle"></div>
+          </div>
+          <div class="coverage-legend">
+            <p><span class="legend-dot available"></span>Available: {{ issueAnalysis.coveragePercent }}%</p>
+            <p><span class="legend-dot unavailable"></span>Not Available: {{ issueAnalysis.gapPercent }}%</p>
+          </div>
+        </div>
+
+        <div class="analysis-card">
+          <h3 class="analysis-card-title">Geographic Insight</h3>
+          <p>{{ issueAnalysis.insight }}</p>
+        </div>
+
+        <div class="analysis-card">
+          <h3 class="analysis-card-title">Recommended Solution</h3>
+          <p>{{ issueAnalysis.recommendationText }}</p>
+          <p><b>Solution Type:</b> {{ issueAnalysis.solutionType }}</p>
+          <p><b>Total poles required:</b> {{ issueAnalysis.totalPoles }}</p>
+          <p><b>Transformer:</b> {{ issueAnalysis.transformerRequired ? "Yes" : "No" }}</p>
+        </div>
+
+        <div class="analysis-card">
+          <h3 class="analysis-card-title">Expected Impact</h3>
+          <p>Electricity coverage improves: <b>{{ issueAnalysis.coveragePercent }}%</b> → <b>{{ issueAnalysis.expectedCoveragePercent }}%</b></p>
+          <p class="benefits-title">Benefits</p>
+          <ul class="benefits-list">
+            <li>Improved education</li>
+            <li>Better safety</li>
+            <li>Digital access</li>
+            <li>Economic growth</li>
+          </ul>
+        </div>
       </template>
     </aside>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref, toRaw, watch } from "vue";
 import * as Cesium from "cesium";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
@@ -220,13 +286,96 @@ function getBoundaryForVillage(village) {
 }
 
 function toBoundary3DFlat(boundaryLatLng) {
+  const safeBoundary = JSON.parse(JSON.stringify(Array.isArray(boundaryLatLng) ? boundaryLatLng : []));
   const flat = [];
-  (Array.isArray(boundaryLatLng) ? boundaryLatLng : []).forEach((point) => {
-    const lat = Number(point?.[0]);
-    const lng = Number(point?.[1]);
+  safeBoundary.forEach((point) => {
+    const isArrayPoint = Array.isArray(point);
+    const lat = Number(isArrayPoint ? point?.[0] : point?.lat);
+    const lng = Number(isArrayPoint ? point?.[1] : point?.lng);
     if (Number.isFinite(lat) && Number.isFinite(lng)) {
       flat.push(lng, lat);
     }
+  });
+  return flat;
+}
+
+function sanitizeLatLngObjects(points) {
+  const safePoints = JSON.parse(JSON.stringify(Array.isArray(points) ? points : []));
+  return safePoints
+    .map((point) => {
+      const lat = Number(point?.lat);
+      const lng = Number(point?.lng);
+      return { lat, lng };
+    })
+    .filter((point) => Number.isFinite(point.lat) && Number.isFinite(point.lng));
+}
+
+function sanitizeHouses(houses) {
+  const safeHouses = JSON.parse(JSON.stringify(Array.isArray(houses) ? houses : []));
+  return safeHouses
+    .map((house, index) => {
+      const lat = Number(house?.lat);
+      const lng = Number(house?.lng);
+      const electricityValue = Number(house?.electricity);
+      return {
+        house_id: house?.house_id ?? `house-${index}`,
+        lat,
+        lng,
+        electricity: Number.isFinite(electricityValue) ? electricityValue : 0,
+        members: Number(house?.members || house?.population || 0)
+      };
+    })
+    .filter((house) => Number.isFinite(house.lat) && Number.isFinite(house.lng));
+}
+
+function sanitizeElectricityDetails(details) {
+  const safeDetails = JSON.parse(JSON.stringify(Array.isArray(details) ? details : []));
+  return safeDetails.map((item, index) => {
+    const affectedLat = Number(item?.affected_house?.lat);
+    const affectedLng = Number(item?.affected_house?.lng);
+
+    return {
+      ...item,
+      house_id: item?.house_id ?? item?.affected_house?.house_id ?? `affected-${index}`,
+      affected_house: {
+        lat: Number.isFinite(affectedLat) ? affectedLat : NaN,
+        lng: Number.isFinite(affectedLng) ? affectedLng : NaN
+      },
+      connection_path: sanitizeLatLngObjects(item?.connection_path),
+      pole_coordinates: sanitizeLatLngObjects(item?.pole_coordinates)
+    };
+  });
+}
+
+function sanitizeSolutionPayload(solutionData) {
+  const safeData = JSON.parse(JSON.stringify(toRaw(solutionData || {})));
+  const details = sanitizeElectricityDetails(safeData.electricity_details);
+  const electrifiedHouses = sanitizeLatLngObjects(safeData.electrified_houses).map((house, index) => ({
+    house_id: `electrified-${index}`,
+    lat: house.lat,
+    lng: house.lng,
+    electricity: 1
+  }));
+
+  const affectedHouses = details.map((item, index) => ({
+    house_id: item.house_id ?? `affected-${index}`,
+    lat: Number(item?.affected_house?.lat),
+    lng: Number(item?.affected_house?.lng),
+    electricity: 0
+  }));
+
+  return {
+    ...safeData,
+    houses: sanitizeHouses([...(Array.isArray(safeData.houses) ? safeData.houses : []), ...electrifiedHouses, ...affectedHouses]),
+    electrified_houses: sanitizeHouses(electrifiedHouses),
+    electricity_details: details
+  };
+}
+
+function toFlatDegrees(points) {
+  const flat = [];
+  sanitizeLatLngObjects(points).forEach((point) => {
+    flat.push(point.lng, point.lat);
   });
   return flat;
 }
@@ -340,6 +489,129 @@ const themeClass = computed(() => `theme-${themeMode.value}`);
 const electricityDetails = computed(() => {
   const details = currentSolution.value?.electricity_details;
   return Array.isArray(details) ? details : [];
+});
+
+const facilityCounts = computed(() => {
+  const facilities = facilitiesData.value || [];
+  const counts = {
+    school: 0,
+    hospital: 0,
+    anganwadi: 0,
+    water_tank: 0,
+    mobile_tower: 0
+  };
+  
+  facilities.forEach((f) => {
+    const type = String(f?.type || "").toLowerCase();
+    if (type === "school") counts.school++;
+    else if (type === "hospital") counts.hospital++;
+    else if (type === "anganwadi") counts.anganwadi++;
+    else if (type === "water_tank") counts.water_tank++;
+    else if (type === "mobile_tower") counts.mobile_tower++;
+  });
+  
+  return counts;
+});
+
+const villageSummary = computed(() => {
+  const totalHouses = villageAreas.value.reduce((sum, area) => {
+    return sum + (Number(area?.count) || 0);
+  }, 0);
+
+  return {
+    name: selectedVillage.value?.label?.split(" (")[0] || "Village",
+    totalHouses,
+    population: getVillagePopulation() || 165,
+    facilities: facilityCounts.value
+  };
+});
+
+const issueAnalysis = computed(() => {
+  const totalHouses = Math.max(1, Number(villageSummary.value.totalHouses) || 0);
+  const villagePopulation = Number(villageSummary.value.population) || 0;
+  const selectedIssueName = String(selectedIssue.value || "");
+  const isElectricityIssue = selectedIssueName === "No Electricity Access";
+
+  const coordinates = isElectricityIssue
+    ? sanitizeHouses(currentSolution.value?.houses)
+        .filter((house) => Number(house?.electricity) !== 1)
+        .map((house) => ({ lat: Number(house.lat), lng: Number(house.lng) }))
+    : sanitizeLatLngObjects(issueLocations.value?.[selectedIssueName]);
+
+  const safeHouses = sanitizeHouses(currentSolution.value?.houses);
+  const affectedByHouseData = safeHouses.filter((house) => Number(house?.electricity) !== 1);
+
+  const affectedHouses = isElectricityIssue
+    ? (affectedByHouseData.length || coordinates.length)
+    : coordinates.length;
+
+  const availableHouses = Math.max(0, totalHouses - affectedHouses);
+  const coveragePercent = Math.max(0, Math.min(100, Math.round((availableHouses / totalHouses) * 100)));
+  const gapPercent = Math.max(0, Math.min(100, 100 - coveragePercent));
+
+  const avgMembersPerHouse = villagePopulation > 0 ? villagePopulation / totalHouses : 0;
+  const knownAffectedPopulation = affectedByHouseData.reduce((sum, house) => {
+    return sum + Math.max(0, Number(house?.members) || 0);
+  }, 0);
+  const affectedPopulation = Math.round(
+    knownAffectedPopulation > 0 ? knownAffectedPopulation : affectedHouses * avgMembersPerHouse
+  );
+
+  let priority = "LOW";
+  let priorityClass = "priority-low";
+  if (gapPercent > 40) {
+    priority = "HIGH";
+    priorityClass = "priority-high";
+  } else if (gapPercent >= 20) {
+    priority = "MEDIUM";
+    priorityClass = "priority-medium";
+  }
+
+  let clustered = false;
+  if (coordinates.length > 1) {
+    const lats = coordinates.map((point) => Number(point.lat));
+    const lngs = coordinates.map((point) => Number(point.lng));
+    const latSpan = Math.max(...lats) - Math.min(...lats);
+    const lngSpan = Math.max(...lngs) - Math.min(...lngs);
+    clustered = Math.max(latSpan, lngSpan) < 0.006;
+  }
+
+  const insight = clustered
+    ? "Most affected houses are concentrated in one cluster, indicating uneven infrastructure distribution."
+    : "Affected houses are spread across the village, suggesting multiple connection paths are needed.";
+
+  const details = Array.isArray(currentSolution.value?.electricity_details) ? currentSolution.value.electricity_details : [];
+  const totalPoles = details.reduce((sum, item) => sum + (Number(item?.poles_required) || 0), 0);
+  const transformerRequired = details.some((item) => Number(item?.distance_meters) > 600);
+  const solutionType = isElectricityIssue
+    ? (transformerRequired ? "Transformer Required" : "Grid Extension")
+    : "Targeted Local Intervention";
+  const recommendationText = isElectricityIssue
+    ? "Extend electricity line from nearest connected houses."
+    : "Prioritize high-density affected pockets first, then expand to remaining households.";
+
+  return {
+    title: isElectricityIssue ? "Electricity Issue Analysis" : `${selectedIssueName} Analysis`,
+    affectedHouses,
+    affectedPopulation,
+    coveragePercent,
+    gapPercent,
+    priority,
+    priorityClass,
+    insight,
+    solutionType,
+    totalPoles,
+    transformerRequired,
+    recommendationText,
+    expectedCoveragePercent: isElectricityIssue ? 100 : Math.min(100, coveragePercent + Math.round(gapPercent * 0.7))
+  };
+});
+
+const coverageChartStyle = computed(() => {
+  const available = Number(issueAnalysis.value.coveragePercent) || 0;
+  return {
+    background: `conic-gradient(#2ecc71 0 ${available}%, #e74c3c ${available}% 100%)`
+  };
 });
 
 function toggleTheme() {
@@ -583,11 +855,17 @@ function drawAffectedHouse(lat, lng, issue) {
 
 function drawElectricityAffectedMarker(lat, lng) {
   const viewer = viewerRef.value;
-  if (!viewer) return;
+  if (!viewer || mapMode.value === "3d") return;
+
+  const safeLat = Number(lat);
+  const safeLng = Number(lng);
+  if (!Number.isFinite(safeLat) || !Number.isFinite(safeLng)) {
+    return;
+  }
 
   viewer.entities.add({
     name: "issue-electricity-marker",
-    position: Cesium.Cartesian3.fromDegrees(lng, lat),
+    position: Cesium.Cartesian3.fromDegrees(safeLng, safeLat),
     point: {
       pixelSize: 10,
       color: Cesium.Color.RED,
@@ -670,17 +948,21 @@ function renderVillageBoundary(village) {
 
   const boundary3D = toBoundary3DFlat(boundaryLatLng);
   if (cesiumViewer && boundary3D.length >= 6) {
-    cesiumBoundaryEntity = cesiumViewer.entities.add({
-      name: "Girola Boundary",
-      polygon: {
-        hierarchy: Cesium.Cartesian3.fromDegreesArray(boundary3D),
-        material: Cesium.Color.BLUE.withAlpha(0.15),
-        outline: true,
-        outlineColor: Cesium.Color.BLUE,
-        perPositionHeight: false,
-        height: 0
-      }
-    });
+    try {
+      cesiumBoundaryEntity = cesiumViewer.entities.add({
+        name: "Girola Boundary",
+        polygon: {
+          hierarchy: Cesium.Cartesian3.fromDegreesArray(boundary3D),
+          material: Cesium.Color.BLUE.withAlpha(0.15),
+          outline: true,
+          outlineColor: Cesium.Color.BLUE,
+          perPositionHeight: false,
+          height: 0
+        }
+      });
+    } catch (boundaryError) {
+      console.warn("Skipped invalid boundary geometry:", boundaryError);
+    }
   }
 }
 
@@ -712,6 +994,30 @@ function hideVillageTooltip() {
   villageTooltip.value.visible = false;
 }
 
+function focusCameraOnHouses(houses) {
+  if (!cesiumViewer || mapMode.value !== "3d" || !Array.isArray(houses) || !houses.length) {
+    return;
+  }
+
+  const safeHouses = houses.filter((house) => Number.isFinite(Number(house?.lat)) && Number.isFinite(Number(house?.lng)));
+  if (!safeHouses.length) {
+    return;
+  }
+
+  const avgLat = safeHouses.reduce((sum, house) => sum + Number(house.lat), 0) / safeHouses.length;
+  const avgLng = safeHouses.reduce((sum, house) => sum + Number(house.lng), 0) / safeHouses.length;
+
+  cesiumViewer.camera.flyTo({
+    destination: Cesium.Cartesian3.fromDegrees(avgLng, avgLat, 400),
+    orientation: {
+      heading: 0,
+      pitch: Cesium.Math.toRadians(-45),
+      roll: 0
+    },
+    duration: 1.5
+  });
+}
+
 function switchMap(mode) {
   mapMode.value = mode;
 
@@ -726,6 +1032,22 @@ function switchMap(mode) {
     cesiumContainer.style.display = "block";
     osmContainer.style.display = "none";
     hideVillageTooltip();
+    clearLegacyHouseMarkers3D();
+    if (selectedIssue.value === "No Electricity Access" && currentSolution.value) {
+      renderElectricitySolution3D(currentSolution.value);
+    }
+
+    if (cesiumViewer && selectedVillage.value) {
+      cesiumViewer.camera.flyTo({
+        destination: Cesium.Cartesian3.fromDegrees(selectedVillage.value.lng, selectedVillage.value.lat, 900),
+        orientation: {
+          heading: 0,
+          pitch: Cesium.Math.toRadians(-55),
+          roll: 0
+        },
+        duration: 1.2
+      });
+    }
   } else {
     cesiumContainer.style.display = "none";
     osmContainer.style.display = "block";
@@ -855,11 +1177,16 @@ function highlightIssue(issueName, areas) {
 
   clearOSMIssueMarkers();
 
+  if (mapMode.value === "3d") {
+    clearLegacyHouseMarkers3D();
+  }
+
   if (!issueName) {
     return;
   }
 
   const issueText = String(issueName);
+  const is3DMode = mapMode.value === "3d";
   const coords = Array.isArray(issueLocations.value?.[issueText])
     ? issueLocations.value[issueText]
     : [];
@@ -873,10 +1200,12 @@ function highlightIssue(issueName, areas) {
     if (issueText === "No Electricity Access") {
       return;
     }
-    if (viewer) {
+    if (is3DMode && viewer) {
       drawAffectedHouse(lat, lng, issueText);
     }
-    drawAffectedHouseOSM(lat, lng, issueText);
+    if (!is3DMode) {
+      drawAffectedHouseOSM(lat, lng, issueText);
+    }
   });
 
   console.log(`[${issueText}] ${coords.length} houses highlighted`);
@@ -897,6 +1226,11 @@ function highlightIssue(issueName, areas) {
       animate: true,
       duration: 1
     });
+    return;
+  }
+
+  if (mapMode.value === "3d") {
+    focusCameraOnHouses(coords);
     return;
   }
 
@@ -1386,6 +1720,15 @@ onMounted(async () => {
 
   viewerRef.value = viewer;
   cesiumViewer = viewer;
+  viewer.shadows = true;
+  viewer.scene.globe.enableLighting = true;
+
+  viewer.scene.screenSpaceCameraController.enableRotate = true;
+  viewer.scene.screenSpaceCameraController.enableTilt = true;
+  viewer.scene.screenSpaceCameraController.enableZoom = true;
+  viewer.scene.screenSpaceCameraController.enableLook = true;
+  viewer.scene.screenSpaceCameraController.minimumZoomDistance = 150;
+  viewer.scene.screenSpaceCameraController.maximumZoomDistance = 5000;
 
   viewer.imageryLayers.removeAll();
   const arcGisProvider = await Cesium.ArcGisMapServerImageryProvider.fromUrl(
@@ -1436,11 +1779,22 @@ async function loadAndRenderSolution(issue) {
       `http://localhost:8080/solution?issue=${encodeURIComponent(issue)}&village=${encodeURIComponent(villageName)}`
     );
     const solution = await response.json();
-    currentSolution.value = solution;
+    const safeSolution = sanitizeSolutionPayload(solution);
+    currentSolution.value = safeSolution;
 
-    renderElectricitySolution3D(solution);
+    const safeHouses = sanitizeHouses(safeSolution.houses);
+    const solutionHouses = safeHouses.map((house) => ({ lat: house.lat, lng: house.lng }));
+
+    if (mapMode.value === "3d") {
+      clearLegacyHouseMarkers3D();
+      renderElectricitySolution3D({
+        ...safeSolution,
+        houses: safeHouses
+      });
+      focusCameraOnHouses(solutionHouses);
+    }
     if (mapMode.value === "2d") {
-      renderElectricitySolution2D(solution);
+      renderElectricitySolution2D(safeSolution);
     }
   } catch (error) {
     console.error("Failed to load solution:", error);
@@ -1453,9 +1807,18 @@ function renderElectricitySolution3D(solution) {
     return;
   }
 
-  const details = Array.isArray(solution.electricity_details) ? solution.electricity_details : [];
-  const electrified = Array.isArray(solution.electrified_houses) ? solution.electrified_houses : [];
-  if (!details.length && !electrified.length) {
+  cesiumViewer.entities.values
+    .filter((entity) => {
+      const entityId = String(entity?.id || "").toLowerCase();
+      return entityId.includes("marker") || entityId.includes("point") || entityId.includes("billboard");
+    })
+    .forEach((entity) => cesiumViewer.entities.remove(entity));
+
+  clearLegacyHouseMarkers3D();
+
+  const safeHouses = sanitizeHouses(solution.houses);
+  const details = sanitizeElectricityDetails(solution.electricity_details);
+  if (!details.length && !safeHouses.length) {
     return;
   }
 
@@ -1463,79 +1826,79 @@ function renderElectricitySolution3D(solution) {
     cesiumSolutionLayer = [];
   }
 
-  electrified.forEach((h) => {
-    const lat = Number(h?.lat);
-    const lng = Number(h?.lng);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+  const addElectricityHouse3D = (house) => {
+    const safeLat = Number(house?.lat);
+    const safeLng = Number(house?.lng);
+    const houseId = house?.house_id;
+    const electricityValue = Number(house?.electricity);
+    const wallHeight = 9;
+    const houseSize = 14;
+    const roofHeight = 2;
+    if (!Number.isFinite(safeLat) || !Number.isFinite(safeLng)) {
       return;
     }
 
-    const entity = cesiumViewer.entities.add({
-      name: "electricity-electrified-house-marker",
-      position: Cesium.Cartesian3.fromDegrees(lng, lat),
-      point: {
-        pixelSize: 9,
-        color: Cesium.Color.fromCssColorString("#00aa55"),
-        outlineColor: Cesium.Color.WHITE,
-        outlineWidth: 1,
-        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-        disableDepthTestDistance: Number.POSITIVE_INFINITY
+    const roofColor = electricityValue === 1
+      ? Cesium.Color.fromCssColorString("#2ecc71")
+      : Cesium.Color.fromCssColorString("#e74c3c");
+
+    const wallEntity = cesiumViewer.entities.add({
+      id: `house-wall-${houseId}`,
+      name: "electricity-house-wall",
+      position: Cesium.Cartesian3.fromDegrees(safeLng, safeLat, wallHeight / 2),
+      box: {
+        dimensions: new Cesium.Cartesian3(houseSize, houseSize, wallHeight),
+        material: Cesium.Color.fromCssColorString("#f1c27d"),
+        outline: false
       }
     });
-    cesiumSolutionLayer.push(entity);
+    cesiumSolutionLayer.push(wallEntity.id);
+
+    const roofEntity = cesiumViewer.entities.add({
+      id: `house-roof-${houseId}`,
+      name: "electricity-house-roof",
+      position: Cesium.Cartesian3.fromDegrees(safeLng, safeLat, wallHeight + roofHeight / 2),
+      box: {
+        dimensions: new Cesium.Cartesian3(houseSize + 2, houseSize + 2, roofHeight),
+        material: roofColor
+      }
+    });
+    cesiumSolutionLayer.push(roofEntity.id);
+  };
+
+  safeHouses.forEach((house) => {
+    addElectricityHouse3D(house);
   });
 
-  for (const item of details) {
-    const affectedLat = Number(item?.affected_house?.lat);
-    const affectedLng = Number(item?.affected_house?.lng);
-    if (Number.isFinite(affectedLat) && Number.isFinite(affectedLng)) {
-      const affectedEntity = cesiumViewer.entities.add({
-        name: "electricity-non-electrified-house-marker",
-        position: Cesium.Cartesian3.fromDegrees(affectedLng, affectedLat),
-        point: {
-          pixelSize: 10,
-          color: Cesium.Color.fromCssColorString("#ff0000"),
-          outlineColor: Cesium.Color.WHITE,
-          outlineWidth: 1,
-          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-          disableDepthTestDistance: Number.POSITIVE_INFINITY
-        }
-      });
-      cesiumSolutionLayer.push(affectedEntity);
-    }
+  details.forEach((item) => {
 
-    const path = Array.isArray(item.connection_path) ? item.connection_path : [];
+    const path = sanitizeLatLngObjects(item.connection_path);
     if (path.length >= 2) {
-      const pathPositions = [];
-      path.forEach((p) => {
-        const lng = Number(p?.lng);
-        const lat = Number(p?.lat);
-        if (Number.isFinite(lat) && Number.isFinite(lng)) {
-          pathPositions.push(Cesium.Cartesian3.fromDegrees(lng, lat, 0));
-        }
-      });
+      const pathFlat = toFlatDegrees(path);
 
-      if (pathPositions.length >= 2) {
-        const lineEntity = cesiumViewer.entities.add({
-          name: "electricity-solution-line",
-          polyline: {
-            positions: pathPositions,
-            width: 2,
-            material: Cesium.Color.YELLOW,
-            clampToGround: false
-          }
-        });
-        cesiumSolutionLayer.push(lineEntity);
+      if (pathFlat.length >= 4) {
+        try {
+          const lineEntity = cesiumViewer.entities.add({
+            name: "electricity-solution-line",
+            polyline: {
+              positions: Cesium.Cartesian3.fromDegreesArray(pathFlat),
+              width: 2,
+              material: Cesium.Color.YELLOW,
+              arcType: Cesium.ArcType.NONE,
+              clampToGround: false
+            }
+          });
+          cesiumSolutionLayer.push(lineEntity.id);
+        } catch (lineError) {
+          console.warn("Skipped invalid electricity path:", lineError);
+        }
       }
     }
 
-    const poles = Array.isArray(item.pole_coordinates) ? item.pole_coordinates : [];
+    const poles = sanitizeLatLngObjects(item.pole_coordinates);
     poles.forEach((pole) => {
-      const lat = Number(pole?.lat);
-      const lng = Number(pole?.lng);
-      if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-        return;
-      }
+      const lat = pole.lat;
+      const lng = pole.lng;
 
       const poleEntity = cesiumViewer.entities.add({
         name: "electricity-pole-marker",
@@ -1549,9 +1912,45 @@ function renderElectricitySolution3D(solution) {
           disableDepthTestDistance: Number.POSITIVE_INFINITY
         }
       });
-      cesiumSolutionLayer.push(poleEntity);
+      cesiumSolutionLayer.push(poleEntity.id);
     });
+  });
+}
+
+function isLegacyHouseMarkerEntity(entity) {
+  const name = String(entity?.name || "").toLowerCase();
+  const id = String(entity?.id || "").toLowerCase();
+
+  const knownLegacyHouseMarker =
+    name === "issue-house-marker" ||
+    name === "issue-electricity-marker" ||
+    name.includes("house-marker") ||
+    id.includes("house-marker") ||
+    name.includes("electricity-house") ||
+    id.includes("electricity-house");
+
+  if (knownLegacyHouseMarker) {
+    return true;
   }
+
+  const issueOrElectricityTagged = name.includes("issue") || name.includes("electricity") || id.includes("issue") || id.includes("electricity");
+  if (issueOrElectricityTagged && Boolean(entity?.point || entity?.billboard || entity?.ellipse)) {
+    return true;
+  }
+
+  const houseTagged = name.includes("house") || id.includes("house");
+  const markerGraphics = Boolean(entity?.point || entity?.billboard || entity?.ellipse);
+  return houseTagged && markerGraphics;
+}
+
+function clearLegacyHouseMarkers3D() {
+  if (!cesiumViewer) {
+    return;
+  }
+
+  cesiumViewer.entities.values
+    .filter((entity) => isLegacyHouseMarkerEntity(entity))
+    .forEach((entity) => cesiumViewer.entities.remove(entity));
 }
 
 function renderElectricitySolution2D(solution) {
@@ -1640,12 +2039,14 @@ function renderElectricitySolution2D(solution) {
 function clearSolutionLayers() {
   if (cesiumSolutionLayer) {
     if (Array.isArray(cesiumSolutionLayer)) {
-      cesiumSolutionLayer.forEach((entity) => {
-        cesiumViewer?.entities.removeById(entity.id);
+      cesiumSolutionLayer.forEach((entityId) => {
+        cesiumViewer?.entities.removeById(entityId);
       });
     }
     cesiumSolutionLayer = null;
   }
+
+  clearLegacyHouseMarkers3D();
 
   if (osmSolutionLayer) {
     osmSolutionLayer.clearLayers();
@@ -2183,6 +2584,162 @@ function clearSolutionLayers() {
   margin-top: 10px;
   color: #587086;
   font-size: 13px;
+}
+
+.summary-card {
+  background: var(--scorecard-bg);
+  border: 1px solid var(--scorecard-border);
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 12px;
+}
+
+.summary-stat {
+  margin: 8px 0;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.facilities-card {
+  margin-top: 12px;
+}
+
+.facilities-title {
+  margin: 0 0 10px 0;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.facility-item {
+  margin: 6px 0;
+  padding: 4px 8px;
+  font-size: 13px;
+  color: var(--text-primary);
+  background: var(--select-bg);
+  border-radius: 6px;
+}
+
+.analysis-card {
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  padding: 12px;
+  margin-bottom: 12px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+}
+
+.layout-root.theme-dark .analysis-card {
+  background: #0f1a2a;
+  border-color: #2f4863;
+  box-shadow: 0 2px 8px rgba(2, 7, 15, 0.35);
+}
+
+.analysis-card-title {
+  margin: 0 0 8px;
+  font-size: 17px;
+}
+
+.analysis-subtitle {
+  margin: 0 0 10px;
+  color: var(--panel-subtitle);
+}
+
+.impact-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.impact-label {
+  margin: 0;
+  font-size: 12px;
+  color: var(--panel-subtitle);
+}
+
+.impact-value {
+  margin: 4px 0 0;
+  font-size: 34px;
+  line-height: 1;
+  font-weight: 800;
+}
+
+.impact-row {
+  margin-top: 10px;
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+}
+
+.priority-badge {
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.priority-high {
+  background: #ef4444;
+}
+
+.priority-medium {
+  background: #f97316;
+}
+
+.priority-low {
+  background: #16a34a;
+}
+
+.coverage-chart-wrap {
+  display: flex;
+  justify-content: center;
+}
+
+.coverage-chart {
+  width: 220px;
+  height: 220px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2);
+}
+
+.coverage-legend {
+  margin-top: 10px;
+}
+
+.coverage-legend p {
+  margin: 6px 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.legend-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.legend-dot.available {
+  background: #2ecc71;
+}
+
+.legend-dot.unavailable {
+  background: #e74c3c;
+}
+
+.benefits-title {
+  margin-top: 10px;
+  font-weight: 700;
+}
+
+.benefits-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.benefits-list li {
+  margin: 4px 0;
 }
 
 @media (max-width: 1024px) {
