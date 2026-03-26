@@ -115,48 +115,20 @@
     </main>
 
     <aside class="right-panel card-panel">
-      <h2>Village Performance Scorecards</h2>
+      <template v-if="selectedIssue === 'No Electricity Access'">
+        <h2>Electricity Solution Details</h2>
+        <p class="solution-total"><b>Total affected houses:</b> {{ electricityDetails.length }}</p>
 
-      <div class="scorecard">
-        <p>Sanitation Score</p>
-        <div class="score-track"><div class="score-fill green" :style="{ width: `${sanitationScore}%` }"></div></div>
-        <span>{{ sanitationScore }}</span>
-      </div>
-
-      <div class="scorecard">
-        <p>Water Score</p>
-        <div class="score-track"><div class="score-fill blue" :style="{ width: `${waterScore}%` }"></div></div>
-        <span>{{ waterScore }}</span>
-      </div>
-
-      <div class="scorecard">
-        <p>Infrastructure Score</p>
-        <div class="score-track"><div class="score-fill amber" :style="{ width: `${infrastructureScore}%` }"></div></div>
-        <span>{{ infrastructureScore }}</span>
-      </div>
-
-      <div class="scorecard">
-        <p>Income Score</p>
-        <div class="score-track"><div class="score-fill violet" :style="{ width: `${incomeScore}%` }"></div></div>
-        <span>{{ incomeScore }}</span>
-      </div>
-
-      <h2 class="details-title">Area Details</h2>
-
-      <template v-if="selectedArea">
-        <p><b>Area ID:</b> {{ selectedArea.area_id }}</p>
-        <p><b>Population:</b> {{ selectedArea.population }}</p>
-        <p>
-          <b>Category:</b>
-          <span class="badge" :class="selectedArea.category">{{ selectedArea.category }}</span>
-        </p>
-        <p><b>Water Score:</b> {{ selectedArea.water }}</p>
-        <p><b>Drainage Score:</b> {{ selectedArea.drainage }}</p>
-        <p><b>Road Score:</b> {{ selectedArea.road }}</p>
-        <p><b>Cleanliness Score:</b> {{ selectedArea.cleanliness }}</p>
+        <div v-if="electricityDetails.length" class="electricity-list">
+          <div v-for="item in electricityDetails" :key="item.house_id" class="electricity-item">
+            <p class="electricity-item-title">House {{ item.house_id }}</p>
+            <p>Distance: {{ formatMeters(item.distance_meters) }}</p>
+            <p>Poles required: {{ item.poles_required }}</p>
+            <p>Solution: {{ item.solution_type }}</p>
+          </div>
+        </div>
+        <p v-else class="empty">No electricity solution data available for current village.</p>
       </template>
-
-      <p v-else class="empty">Click a 3D box to view area details.</p>
     </aside>
   </div>
 </template>
@@ -197,13 +169,67 @@ let osmVillageMarker = null;
 let osmIssueLayer = null;
 let osmFacilityLayer = null;
 let osmSolutionLayer = null;
+let osmBoundaryLayer = null;
 let cesiumSolutionLayer = null;
+let cesiumBoundaryEntity = null;
 
 const MAHARASHTRA_VIEW = {
   lng: 75.7139,
   lat: 19.7515,
   height: 850000
 };
+
+const GIROLA_BOUNDARY_2D = [
+  [21.546827472657544, 80.16312819420429],
+  [21.545829561194196, 80.16287070213099],
+  [21.545470311387447, 80.16411524715194],
+  [21.544632058379744, 80.16587477631953],
+  [21.544991310261658, 80.16956549603687],
+  [21.544991310261658, 80.17394286128302],
+  [21.545669894723222, 80.17488699888516],
+  [21.545071143892425, 80.17480116819404],
+  [21.545031227082525, 80.17608862856058],
+  [21.54323495927381, 80.17686110478047],
+  [21.541438669232882, 80.17746191961818],
+  [21.540201212050125, 80.17686110478047],
+  [21.538444803097118, 80.17548781372287],
+  [21.537167401419655, 80.17595988252391],
+  [21.534732323337927, 80.1741574380108],
+  [21.533614568903563, 80.17025214156568],
+  [21.533894008318818, 80.16741972875934],
+  [21.532856087779894, 80.1672909827227],
+  [21.52850472477813, 80.16716223668604],
+  [21.52814543209791, 80.166690167885],
+  [21.532057682317006, 80.16278487143987],
+  [21.534213366992045, 80.16106825761786],
+  [21.539043581264107, 80.15917998241363],
+  [21.539083499720743, 80.160767850199],
+  [21.54199751740572, 80.15905123637698],
+  [21.543314793870746, 80.1603386967435],
+  [21.54531064452119, 80.16119700365451],
+  [21.546508141735927, 80.16226988729328],
+  [21.546029144035863, 80.16257029471213]
+];
+
+function getBoundaryForVillage(village) {
+  const villageKey = String(village?.key || "").toLowerCase();
+  if (villageKey === "girola") {
+    return GIROLA_BOUNDARY_2D;
+  }
+  return null;
+}
+
+function toBoundary3DFlat(boundaryLatLng) {
+  const flat = [];
+  (Array.isArray(boundaryLatLng) ? boundaryLatLng : []).forEach((point) => {
+    const lat = Number(point?.[0]);
+    const lng = Number(point?.[1]);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      flat.push(lng, lat);
+    }
+  });
+  return flat;
+}
 
 const geography = [
   {
@@ -311,6 +337,11 @@ const mapHeaderTitle = computed(() => {
 
 const themeClass = computed(() => `theme-${themeMode.value}`);
 
+const electricityDetails = computed(() => {
+  const details = currentSolution.value?.electricity_details;
+  return Array.isArray(details) ? details : [];
+});
+
 function toggleTheme() {
   themeMode.value = themeMode.value === "light" ? "dark" : "light";
 }
@@ -327,6 +358,14 @@ function initializeTheme() {
 watch(themeMode, (newTheme) => {
   localStorage.setItem("digital-twin-theme", newTheme);
 });
+
+function formatMeters(value) {
+  const meters = Number(value);
+  if (!Number.isFinite(meters)) {
+    return "0 meters";
+  }
+  return `${Math.round(meters)} meters`;
+}
 
 const villageAreas = computed(() => {
   if (!isVillageApplied.value) {
@@ -542,6 +581,24 @@ function drawAffectedHouse(lat, lng, issue) {
   });
 }
 
+function drawElectricityAffectedMarker(lat, lng) {
+  const viewer = viewerRef.value;
+  if (!viewer) return;
+
+  viewer.entities.add({
+    name: "issue-electricity-marker",
+    position: Cesium.Cartesian3.fromDegrees(lng, lat),
+    point: {
+      pixelSize: 10,
+      color: Cesium.Color.RED,
+      outlineColor: Cesium.Color.WHITE,
+      outlineWidth: 1,
+      heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+      disableDepthTestDistance: Number.POSITIVE_INFINITY
+    }
+  });
+}
+
 function getIssueColorHex(issue) {
   if (issue === "Low Toilet Coverage") {
     return "#ff5ea8";
@@ -580,6 +637,50 @@ function clearOSMVillageMarker() {
   if (osmVillageMarker && osmMap) {
     osmMap.removeLayer(osmVillageMarker);
     osmVillageMarker = null;
+  }
+}
+
+function clearVillageBoundary() {
+  if (cesiumBoundaryEntity && cesiumViewer) {
+    cesiumViewer.entities.removeById(cesiumBoundaryEntity.id);
+    cesiumBoundaryEntity = null;
+  }
+
+  if (osmBoundaryLayer) {
+    osmBoundaryLayer.clearLayers();
+  }
+}
+
+function renderVillageBoundary(village) {
+  clearVillageBoundary();
+
+  const boundaryLatLng = getBoundaryForVillage(village);
+  if (!boundaryLatLng || !boundaryLatLng.length) {
+    return;
+  }
+
+  if (osmBoundaryLayer) {
+    L.polygon(boundaryLatLng, {
+      color: "#3388ff",
+      weight: 2,
+      fillColor: "#3388ff",
+      fillOpacity: 0.15
+    }).addTo(osmBoundaryLayer);
+  }
+
+  const boundary3D = toBoundary3DFlat(boundaryLatLng);
+  if (cesiumViewer && boundary3D.length >= 6) {
+    cesiumBoundaryEntity = cesiumViewer.entities.add({
+      name: "Girola Boundary",
+      polygon: {
+        hierarchy: Cesium.Cartesian3.fromDegreesArray(boundary3D),
+        material: Cesium.Color.BLUE.withAlpha(0.15),
+        outline: true,
+        outlineColor: Cesium.Color.BLUE,
+        perPositionHeight: false,
+        height: 0
+      }
+    });
   }
 }
 
@@ -632,6 +733,13 @@ function switchMap(mode) {
     if (osmMap) {
       setTimeout(() => osmMap.invalidateSize(), 0);
     }
+    if (selectedIssue.value === "No Electricity Access" && currentSolution.value) {
+      renderElectricitySolution2D(currentSolution.value);
+    }
+  }
+
+  if (isVillageApplied.value && selectedVillage.value) {
+    renderVillageBoundary(selectedVillage.value);
   }
 }
 
@@ -649,6 +757,7 @@ function initOSM() {
     maxZoom: 19
   }).addTo(osmMap);
 
+  osmBoundaryLayer = L.layerGroup().addTo(osmMap);
   osmIssueLayer = L.layerGroup().addTo(osmMap);
   osmFacilityLayer = L.layerGroup().addTo(osmMap);
 }
@@ -740,7 +849,7 @@ function highlightIssue(issueName, areas) {
   if (viewer) {
     // Remove previous issue houses
     viewer.entities.values
-      .filter((entity) => entity.name === "issue-house-walls" || entity.name === "issue-house-roof" || entity.name === "issue-house-marker")
+      .filter((entity) => entity.name === "issue-house-walls" || entity.name === "issue-house-roof" || entity.name === "issue-house-marker" || entity.name === "issue-electricity-marker")
       .forEach((entity) => viewer.entities.remove(entity));
   }
 
@@ -759,6 +868,9 @@ function highlightIssue(issueName, areas) {
     const lat = Number(c?.lat);
     const lng = Number(c?.lng);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return;
+    }
+    if (issueText === "No Electricity Access") {
       return;
     }
     if (viewer) {
@@ -1052,6 +1164,7 @@ function renderSceneData() {
     viewer.entities.removeAll();
   }
 
+  clearVillageBoundary();
   clearOSMIssueMarkers();
   clearOSMFacilityMarkers();
   clearOSMVillageMarker();
@@ -1061,6 +1174,7 @@ function renderSceneData() {
     return;
   }
 
+  renderVillageBoundary(selectedVillage.value);
   addVillageMarker(selectedVillage.value);
   addVillageMarkerOSM(selectedVillage.value);
 
@@ -1141,12 +1255,15 @@ function selectIssue(issue) {
   selectedIssue.value = issue;
   highlightIssue(issue);
 
-  if (issue) {
+  if (issue === "No Electricity Access") {
     // Hide facility markers when an issue is selected
     clearFacilityShapes();
     clearOSMFacilityMarkers();
     // Load and render solution for this issue
     loadAndRenderSolution(issue);
+  } else if (issue) {
+    clearSolutionLayers();
+    currentSolution.value = null;
   } else {
     // Restore facility markers when no issue is selected
     renderFacilities(facilitiesData.value);
@@ -1183,6 +1300,7 @@ async function applyFilters() {
   if (viewerRef.value) {
     viewerRef.value.entities.removeAll();
   }
+  clearVillageBoundary();
   clearOSMIssueMarkers();
   clearOSMFacilityMarkers();
   clearOSMVillageMarker();
@@ -1201,6 +1319,7 @@ function onDistrictChange() {
   selectedTalukaKey.value = "";
   selectedGpKey.value = "";
   selectedVillageKey.value = "";
+  clearVillageBoundary();
 }
 
 function onTalukaChange() {
@@ -1209,6 +1328,7 @@ function onTalukaChange() {
   selectedArea.value = null;
   selectedGpKey.value = "";
   selectedVillageKey.value = "";
+  clearVillageBoundary();
 }
 
 function onGpChange() {
@@ -1216,6 +1336,7 @@ function onGpChange() {
   selectedIssue.value = null;
   selectedArea.value = null;
   selectedVillageKey.value = "";
+  clearVillageBoundary();
 }
 
 function resetView() {
@@ -1227,6 +1348,7 @@ function resetView() {
   if (viewerRef.value) {
     viewerRef.value.entities.removeAll();
   }
+  clearVillageBoundary();
   clearOSMIssueMarkers();
   clearOSMFacilityMarkers();
   clearOSMVillageMarker();
@@ -1234,6 +1356,7 @@ function resetView() {
 
   if (selectedVillage.value) {
     isVillageApplied.value = true;
+    renderVillageBoundary(selectedVillage.value);
     addVillageMarker(selectedVillage.value);
     addVillageMarkerOSM(selectedVillage.value);
     renderFacilities(facilitiesData.value);
@@ -1243,6 +1366,7 @@ function resetView() {
   }
 
   isVillageApplied.value = false;
+  clearVillageBoundary();
   flyToMaharashtra();
 }
 
@@ -1300,6 +1424,12 @@ onMounted(async () => {
 // Solution Layer Functions
 async function loadAndRenderSolution(issue) {
   try {
+    if (issue !== "No Electricity Access") {
+      clearSolutionLayers();
+      currentSolution.value = null;
+      return;
+    }
+
     clearSolutionLayers();
     const villageName = selectedVillage.value?.label?.split(" (")[0] || "";
     const response = await fetch(
@@ -1308,14 +1438,9 @@ async function loadAndRenderSolution(issue) {
     const solution = await response.json();
     currentSolution.value = solution;
 
-    if (solution?.connections?.length > 0) {
-      renderSolutionConnections3D(solution.connections);
-      renderSolutionConnections2D(solution.connections);
-    }
-
-    if (solution?.suggested_facility) {
-      renderSuggestedFacility3D(solution.suggested_facility);
-      renderSuggestedFacility2D(solution.suggested_facility);
+    renderElectricitySolution3D(solution);
+    if (mapMode.value === "2d") {
+      renderElectricitySolution2D(solution);
     }
   } catch (error) {
     console.error("Failed to load solution:", error);
@@ -1323,144 +1448,193 @@ async function loadAndRenderSolution(issue) {
   }
 }
 
-function renderSolutionConnections3D(connections) {
-  if (!cesiumViewer || !connections || connections.length === 0) return;
+function renderElectricitySolution3D(solution) {
+  if (!cesiumViewer || !solution) {
+    return;
+  }
+
+  const details = Array.isArray(solution.electricity_details) ? solution.electricity_details : [];
+  const electrified = Array.isArray(solution.electrified_houses) ? solution.electrified_houses : [];
+  if (!details.length && !electrified.length) {
+    return;
+  }
 
   if (!cesiumSolutionLayer) {
     cesiumSolutionLayer = [];
   }
 
-  for (const conn of connections) {
+  electrified.forEach((h) => {
+    const lat = Number(h?.lat);
+    const lng = Number(h?.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return;
+    }
+
     const entity = cesiumViewer.entities.add({
-      polyline: {
-        positions: Cesium.Cartesian3.fromDegreesArray([
-          conn.facility_lng,
-          conn.facility_lat,
-          conn.house_lng,
-          conn.house_lat
-        ]),
-        width: 2,
-        material: Cesium.Color.fromCssColorString(conn.color || "#999999"),
-        clampToGround: true
+      name: "electricity-electrified-house-marker",
+      position: Cesium.Cartesian3.fromDegrees(lng, lat),
+      point: {
+        pixelSize: 9,
+        color: Cesium.Color.fromCssColorString("#00aa55"),
+        outlineColor: Cesium.Color.WHITE,
+        outlineWidth: 1,
+        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY
       }
     });
     cesiumSolutionLayer.push(entity);
-  }
-}
+  });
 
-function renderSolutionConnections2D(connections) {
-  if (!osmMap || !connections || connections.length === 0) return;
-
-  if (!osmSolutionLayer) {
-    osmSolutionLayer = L.featureGroup().addTo(osmMap);
-  }
-
-  for (const conn of connections) {
-    L.polyline(
-      [[conn.house_lat, conn.house_lng], [conn.facility_lat, conn.facility_lng]],
-      {
-        color: conn.color || "#999999",
-        weight: 2,
-        opacity: 0.7
-      }
-    ).addTo(osmSolutionLayer);
-  }
-}
-
-function renderSuggestedFacility3D(facility) {
-  if (!cesiumViewer || !facility) return;
-
-  if (!cesiumSolutionLayer) {
-    cesiumSolutionLayer = [];
-  }
-
-  // Add marker for suggested facility (green diamond)
-  const entity = cesiumViewer.entities.add({
-    position: Cesium.Cartesian3.fromDegrees(facility.lng, facility.lat, 100),
-    billboard: {
-      image: createSuggestedFacilityIcon(),
-      scale: 1.2,
-      verticalOrigin: Cesium.VerticalOrigin.BOTTOM
-    },
-    label: {
-      text: `Suggested ${facility.type}`,
-      font: "12px sans-serif",
-      fillColor: Cesium.Color.WHITE,
-      outlineColor: Cesium.Color.BLACK,
-      outlineWidth: 2,
-      style: Cesium.LabelStyle.FILL_AND_OUTLINE,
-      pixelOffset: new Cesium.Cartesian2(0, -20),
-      showBackground: true,
-      backgroundColor: Cesium.Color.BLACK,
-      backgroundPadding: new Cesium.Cartesian2(6, 4)
+  for (const item of details) {
+    const affectedLat = Number(item?.affected_house?.lat);
+    const affectedLng = Number(item?.affected_house?.lng);
+    if (Number.isFinite(affectedLat) && Number.isFinite(affectedLng)) {
+      const affectedEntity = cesiumViewer.entities.add({
+        name: "electricity-non-electrified-house-marker",
+        position: Cesium.Cartesian3.fromDegrees(affectedLng, affectedLat),
+        point: {
+          pixelSize: 10,
+          color: Cesium.Color.fromCssColorString("#ff0000"),
+          outlineColor: Cesium.Color.WHITE,
+          outlineWidth: 1,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY
+        }
+      });
+      cesiumSolutionLayer.push(affectedEntity);
     }
-  });
-  cesiumSolutionLayer.push(entity);
+
+    const path = Array.isArray(item.connection_path) ? item.connection_path : [];
+    if (path.length >= 2) {
+      const pathPositions = [];
+      path.forEach((p) => {
+        const lng = Number(p?.lng);
+        const lat = Number(p?.lat);
+        if (Number.isFinite(lat) && Number.isFinite(lng)) {
+          pathPositions.push(Cesium.Cartesian3.fromDegrees(lng, lat, 0));
+        }
+      });
+
+      if (pathPositions.length >= 2) {
+        const lineEntity = cesiumViewer.entities.add({
+          name: "electricity-solution-line",
+          polyline: {
+            positions: pathPositions,
+            width: 2,
+            material: Cesium.Color.YELLOW,
+            clampToGround: false
+          }
+        });
+        cesiumSolutionLayer.push(lineEntity);
+      }
+    }
+
+    const poles = Array.isArray(item.pole_coordinates) ? item.pole_coordinates : [];
+    poles.forEach((pole) => {
+      const lat = Number(pole?.lat);
+      const lng = Number(pole?.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+        return;
+      }
+
+      const poleEntity = cesiumViewer.entities.add({
+        name: "electricity-pole-marker",
+        position: Cesium.Cartesian3.fromDegrees(lng, lat),
+        point: {
+          pixelSize: 5,
+          color: Cesium.Color.fromCssColorString("#2f2f2f"),
+          outlineColor: Cesium.Color.WHITE,
+          outlineWidth: 1,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY
+        }
+      });
+      cesiumSolutionLayer.push(poleEntity);
+    });
+  }
 }
 
-function renderSuggestedFacility2D(facility) {
-  if (!osmMap || !facility) return;
+function renderElectricitySolution2D(solution) {
+  if (!osmMap || !solution || selectedIssue.value !== "No Electricity Access") {
+    return;
+  }
 
   if (!osmSolutionLayer) {
     osmSolutionLayer = L.featureGroup().addTo(osmMap);
   }
+  osmSolutionLayer.clearLayers();
+  clearOSMIssueMarkers();
 
-  const icon = L.divIcon({
-    className: "suggested-facility-icon",
-    html: `
-      <div style="
-        width: 32px;
-        height: 32px;
-        background-color: #4CAF50;
-        border: 2px solid white;
-        border-radius: 50%;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        font-size: 18px;
-        box-shadow: 0 2px 8px rgba(0,0,0,0.3);
-      ">
-        ✓
-      </div>
-    `,
-    iconSize: [32, 32],
-    iconAnchor: [16, 32],
-    popupAnchor: [0, -32]
+  const details = Array.isArray(solution.electricity_details) ? solution.electricity_details : [];
+  const electrified = Array.isArray(solution.electrified_houses) ? solution.electrified_houses : [];
+  if (!details.length && !electrified.length) {
+    return;
+  }
+
+  electrified.forEach((h) => {
+    const lat = Number(h?.lat);
+    const lng = Number(h?.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return;
+    }
+
+    L.circleMarker([lat, lng], {
+      radius: 5,
+      color: "#ffffff",
+      fillColor: "#00aa55",
+      fillOpacity: 1,
+      weight: 1
+    }).addTo(osmSolutionLayer);
   });
 
-  L.marker([facility.lat, facility.lng], { icon })
-    .bindPopup(`<strong>Suggested ${facility.type}</strong><br/>${facility.reason}`)
-    .addTo(osmSolutionLayer);
-}
+  for (const item of details) {
+    const affectedLat = Number(item?.affected_house?.lat);
+    const affectedLng = Number(item?.affected_house?.lng);
+    if (Number.isFinite(affectedLat) && Number.isFinite(affectedLng)) {
+      L.circleMarker([affectedLat, affectedLng], {
+        radius: 6,
+        color: "#ff0000",
+        fillColor: "#ff0000",
+        fillOpacity: 1,
+        weight: 1
+      }).addTo(osmSolutionLayer);
+    }
 
-function createSuggestedFacilityIcon() {
-  // Create a simple canvas-based icon for suggested facility
-  const canvas = document.createElement("canvas");
-  canvas.width = 32;
-  canvas.height = 32;
-  const ctx = canvas.getContext("2d");
+    const path = Array.isArray(item.connection_path) ? item.connection_path : [];
+    const lineCoords = [];
+    path.forEach((p) => {
+      const lat = Number(p?.lat);
+      const lng = Number(p?.lng);
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        lineCoords.push([lat, lng]);
+      }
+    });
 
-  // Draw green circle
-  ctx.fillStyle = "#4CAF50";
-  ctx.strokeStyle = "white";
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(16, 16, 14, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
+    if (lineCoords.length >= 2) {
+      L.polyline(lineCoords, {
+        color: "#FFD700",
+        weight: 2,
+        opacity: 1
+      }).addTo(osmSolutionLayer);
+    }
 
-  // Draw checkmark
-  ctx.strokeStyle = "white";
-  ctx.lineWidth = 3;
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  ctx.beginPath();
-  ctx.moveTo(10, 16);
-  ctx.lineTo(14, 20);
-  ctx.lineTo(22, 12);
-  ctx.stroke();
+    const poles = Array.isArray(item.pole_coordinates) ? item.pole_coordinates : [];
+    poles.forEach((pole) => {
+      const lat = Number(pole?.lat);
+      const lng = Number(pole?.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+        return;
+      }
 
-  return canvas.toDataURL();
+      L.circleMarker([lat, lng], {
+        radius: 3,
+        color: "#333333",
+        fillColor: "#333333",
+        fillOpacity: 1,
+        weight: 1
+      }).addTo(osmSolutionLayer);
+    });
+  }
 }
 
 function clearSolutionLayers() {
@@ -1515,6 +1689,8 @@ function clearSolutionLayers() {
   --chip-neutral-border: #a6c2d9;
   --scorecard-bg: #f8fbff;
   --scorecard-border: #dbe5ee;
+  --solution-item-bg: #f8fbff;
+  --solution-item-border: #dbe5ee;
   --detail-label: #4f687d;
   --tooltip-bg: #f7f8fa;
   --tooltip-border: rgba(210, 214, 220, 0.95);
@@ -1558,6 +1734,8 @@ function clearSolutionLayers() {
   --chip-neutral-border: #4b6b8b;
   --scorecard-bg: #0f1a2a;
   --scorecard-border: #2f4863;
+  --solution-item-bg: #0f1a2a;
+  --solution-item-border: #2f4863;
   --detail-label: #aac1d8;
   --tooltip-bg: #101d2f;
   --tooltip-border: rgba(82, 104, 131, 0.7);
@@ -1910,6 +2088,31 @@ function clearSolutionLayers() {
 .right-panel p {
   margin: 8px 0;
   font-size: 13px;
+}
+
+.solution-total {
+  margin-bottom: 12px;
+}
+
+.electricity-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.electricity-item {
+  border: 1px solid var(--solution-item-border);
+  background: var(--solution-item-bg);
+  border-radius: 12px;
+  padding: 10px;
+}
+
+.electricity-item p {
+  margin: 5px 0;
+}
+
+.electricity-item-title {
+  font-weight: 700;
 }
 
 .right-panel b {

@@ -1,6 +1,7 @@
 package main
 
 type House struct {
+	HouseID    int
 	Lat        float64
 	Lng        float64
 	VillageID  int
@@ -107,6 +108,28 @@ type Connection struct {
 	Color        string  `json:"color"`
 }
 
+type PathCoordinate struct {
+	Lat float64 `json:"lat"`
+	Lng float64 `json:"lng"`
+}
+
+type ElectricitySolutionHouse struct {
+	HouseID                 int              `json:"house_id"`
+	AffectedHouse           PathCoordinate   `json:"affected_house"`
+	NearestElectrifiedHouse *PathCoordinate  `json:"nearest_electrified_house,omitempty"`
+	DistanceMeters          float64          `json:"distance_meters"`
+	PolesRequired           int              `json:"poles_required"`
+	SolutionType            string           `json:"solution_type"`
+	ConnectionPath          []PathCoordinate `json:"connection_path"`
+	PoleCoordinates         []PathCoordinate `json:"pole_coordinates"`
+}
+
+type ElectrifiedHouse struct {
+	HouseID int     `json:"house_id"`
+	Lat     float64 `json:"lat"`
+	Lng     float64 `json:"lng"`
+}
+
 type SuggestedFacility struct {
 	Lat             float64 `json:"lat"`
 	Lng             float64 `json:"lng"`
@@ -117,14 +140,16 @@ type SuggestedFacility struct {
 }
 
 type Solution struct {
-	Issue               string             `json:"issue"`
-	AffectedHouses      []IssueLocation    `json:"affected_houses"`
-	Connections         []Connection       `json:"connections"`
-	SuggestedFacility   *SuggestedFacility `json:"suggested_facility"`
-	Problem             string             `json:"problem"`
-	SolutionText        string             `json:"solution"`
-	Impact              string             `json:"impact"`
-	Distance            string             `json:"distance"`
-	NearestFacilityName string             `json:"nearest_facility_name"`
-	Color               string             `json:"color"`
+	Issue               string                     `json:"issue"`
+	AffectedHouses      []IssueLocation            `json:"affected_houses"`
+	Connections         []Connection               `json:"connections"`
+	ElectricityDetails  []ElectricitySolutionHouse `json:"electricity_details,omitempty"`
+	ElectrifiedHouses   []ElectrifiedHouse         `json:"electrified_houses,omitempty"`
+	SuggestedFacility   *SuggestedFacility         `json:"suggested_facility"`
+	Problem             string                     `json:"problem"`
+	SolutionText        string                     `json:"solution"`
+	Impact              string                     `json:"impact"`
+	Distance            string                     `json:"distance"`
+	NearestFacilityName string                     `json:"nearest_facility_name"`
+	Color               string                     `json:"color"`
 }

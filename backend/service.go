@@ -42,6 +42,7 @@ func FetchHouses() ([]House, error) {
 	rows, err := db.Query(`
 
 	SELECT 
+		h.house_id,
 		h.lat,
 		h.lng,
 		COALESCE(h.village_id,0),
@@ -91,6 +92,7 @@ func FetchHouses() ([]House, error) {
 		var h House
 
 		err := rows.Scan(
+			&h.HouseID,
 			&h.Lat,
 			&h.Lng,
 			&h.VillageID,
@@ -582,6 +584,183 @@ func calculateDistance(lat1, lng1, lat2, lng2 float64) float64 {
 	return math.Sqrt(math.Pow(lat1-lat2, 2) + math.Pow(lng1-lng2, 2))
 }
 
+func calculateDistanceMeters(lat1, lng1, lat2, lng2 float64) float64 {
+	const earthRadius = 6371000.0
+	lat1Rad := lat1 * math.Pi / 180
+	lat2Rad := lat2 * math.Pi / 180
+	dLat := (lat2 - lat1) * math.Pi / 180
+	dLng := (lng2 - lng1) * math.Pi / 180
+
+	a := math.Sin(dLat/2)*math.Sin(dLat/2) +
+		math.Cos(lat1Rad)*math.Cos(lat2Rad)*
+			math.Sin(dLng/2)*math.Sin(dLng/2)
+	c := 2 * math.Atan2(math.Sqrt(a), math.Sqrt(1-a))
+
+	return earthRadius * c
+}
+
+func interpolatePath(startLat, startLng, endLat, endLng float64, stepMeters float64) []PathCoordinate {
+	distance := calculateDistanceMeters(startLat, startLng, endLat, endLng)
+	if distance <= 0 {
+		return []PathCoordinate{{Lat: startLat, Lng: startLng}}
+	}
+
+	steps := int(math.Ceil(distance / stepMeters))
+	if steps < 1 {
+		steps = 1
+	}
+
+	coords := make([]PathCoordinate, 0, steps+1)
+	for i := 0; i <= steps; i++ {
+		ratio := float64(i) / float64(steps)
+		coords = append(coords, PathCoordinate{
+			Lat: startLat + (endLat-startLat)*ratio,
+			Lng: startLng + (endLng-startLng)*ratio,
+		})
+	}
+
+	return coords
+}
+
+func generatePoleCoordinates(path []PathCoordinate, stepMeters float64) []PathCoordinate {
+	if len(path) < 2 {
+		return []PathCoordinate{}
+	}
+
+	poles := []PathCoordinate{}
+	remainingToNextPole := stepMeters
+
+	for i := 1; i < len(path); i++ {
+		start := path[i-1]
+		end := path[i]
+		segmentDistance := calculateDistanceMeters(start.Lat, start.Lng, end.Lat, end.Lng)
+		if segmentDistance <= 0 {
+			continue
+		}
+
+		travelled := 0.0
+		for travelled+remainingToNextPole <= segmentDistance {
+			travelled += remainingToNextPole
+			ratio := travelled / segmentDistance
+			poles = append(poles, PathCoordinate{
+				Lat: start.Lat + (end.Lat-start.Lat)*ratio,
+				Lng: start.Lng + (end.Lng-start.Lng)*ratio,
+			})
+			remainingToNextPole = stepMeters
+		}
+
+		remainingToNextPole -= (segmentDistance - travelled)
+		if remainingToNextPole <= 0 {
+			remainingToNextPole = stepMeters
+		}
+	}
+
+	return poles
+}
+
+func electricitySolutionType(distanceMeters float64) string {
+	if distanceMeters < 300 {
+		return "grid extension"
+	}
+	if distanceMeters <= 600 {
+		return "extended pole network"
+	}
+	return "new transformer recommended"
+}
+
+func generateElectricitySolution(solution *Solution, houses []House) *Solution {
+	affected := []House{}
+	electrified := []House{}
+
+	for _, h := range houses {
+		if h.Electricity == 0 {
+			affected = append(affected, h)
+		} else {
+			electrified = append(electrified, h)
+		}
+	}
+
+	for _, h := range affected {
+		solution.AffectedHouses = append(solution.AffectedHouses, IssueLocation{Lat: h.Lat, Lng: h.Lng})
+	}
+
+	solution.Problem = fmt.Sprintf("Households without electricity access (%d households)", len(affected))
+
+	if len(affected) == 0 {
+		solution.SolutionText = "No affected households for this issue"
+		solution.Impact = "N/A"
+		return solution
+	}
+
+	solution.ElectricityDetails = []ElectricitySolutionHouse{}
+	solution.ElectrifiedHouses = []ElectrifiedHouse{}
+	for _, h := range electrified {
+		solution.ElectrifiedHouses = append(solution.ElectrifiedHouses, ElectrifiedHouse{
+			HouseID: h.HouseID,
+			Lat:     h.Lat,
+			Lng:     h.Lng,
+		})
+	}
+	totalPoles := 0
+	connectedCount := 0
+
+	for _, h := range affected {
+		detail := ElectricitySolutionHouse{
+			HouseID:       h.HouseID,
+			AffectedHouse: PathCoordinate{Lat: h.Lat, Lng: h.Lng},
+		}
+
+		if len(electrified) == 0 {
+			detail.DistanceMeters = 0
+			detail.PolesRequired = 0
+			detail.SolutionType = "new transformer recommended"
+			detail.ConnectionPath = []PathCoordinate{{Lat: h.Lat, Lng: h.Lng}}
+			solution.ElectricityDetails = append(solution.ElectricityDetails, detail)
+			continue
+		}
+
+		nearest := electrified[0]
+		minDistance := calculateDistanceMeters(h.Lat, h.Lng, nearest.Lat, nearest.Lng)
+		for i := 1; i < len(electrified); i++ {
+			d := calculateDistanceMeters(h.Lat, h.Lng, electrified[i].Lat, electrified[i].Lng)
+			if d < minDistance {
+				minDistance = d
+				nearest = electrified[i]
+			}
+		}
+
+		connectionPath := interpolatePath(nearest.Lat, nearest.Lng, h.Lat, h.Lng, 40)
+		poleCoords := generatePoleCoordinates(connectionPath, 40)
+		polesRequired := int(math.Ceil(minDistance / 40.0))
+
+		detail.NearestElectrifiedHouse = &PathCoordinate{Lat: nearest.Lat, Lng: nearest.Lng}
+		detail.DistanceMeters = minDistance
+		detail.PolesRequired = polesRequired
+		detail.SolutionType = electricitySolutionType(minDistance)
+		detail.ConnectionPath = connectionPath
+		detail.PoleCoordinates = poleCoords
+
+		solution.Connections = append(solution.Connections, Connection{
+			HouseLat:     h.Lat,
+			HouseLng:     h.Lng,
+			FacilityLat:  nearest.Lat,
+			FacilityLng:  nearest.Lng,
+			Distance:     minDistance,
+			FacilityName: fmt.Sprintf("House %d", nearest.HouseID),
+			Color:        "#ffd400",
+		})
+
+		totalPoles += polesRequired
+		connectedCount++
+		solution.ElectricityDetails = append(solution.ElectricityDetails, detail)
+	}
+
+	solution.SolutionText = "Connect each affected house to the nearest electrified house using dynamic pole network."
+	solution.Impact = fmt.Sprintf("%d houses analyzed, estimated %d poles required", connectedCount, totalPoles)
+
+	return solution
+}
+
 // Helper: Find cluster center (average lat/lng) of affected houses
 func findClusterCenter(houses []House) (float64, float64) {
 	if len(houses) == 0 {
@@ -696,13 +875,7 @@ func GenerateSolution(issue string, houses []House, facilities []Facility, villa
 		problemText = "Households lack adequate toilet facilities"
 
 	case "No Electricity Access":
-		for _, h := range houses {
-			if h.Electricity == 0 {
-				affectedHouses = append(affectedHouses, h)
-			}
-		}
-		facilityTypes = []string{"electricity", "mobile_tower"}
-		problemText = "Households lack electricity access"
+		return generateElectricitySolution(solution, houses)
 
 	case "Poor Road Connectivity":
 		for _, h := range houses {
