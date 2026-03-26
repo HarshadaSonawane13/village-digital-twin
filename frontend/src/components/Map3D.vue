@@ -310,6 +310,30 @@ function sanitizeLatLngObjects(points) {
     .filter((point) => Number.isFinite(point.lat) && Number.isFinite(point.lng));
 }
 
+function cleanCoordinates(coords) {
+  return (Array.isArray(coords) ? coords : [])
+    .filter((point) => {
+      return Array.isArray(point) && point.length >= 2 && Number.isFinite(Number(point[0])) && Number.isFinite(Number(point[1]));
+    })
+    .map((point) => [Number(point[0]), Number(point[1])]);
+}
+
+function toCleanLngLatPairs(points) {
+  return cleanCoordinates(
+    sanitizeLatLngObjects(points).map((point) => [point.lng, point.lat])
+  );
+}
+
+function safePolePosition(lng, lat, height = 0) {
+  const safeLng = Number(lng);
+  const safeLat = Number(lat);
+  const safeHeight = Number(height);
+  if (!Number.isFinite(safeLng) || !Number.isFinite(safeLat) || !Number.isFinite(safeHeight)) {
+    return null;
+  }
+  return Cesium.Cartesian3.fromDegrees(safeLng, safeLat, safeHeight);
+}
+
 function sanitizeHouses(houses) {
   const safeHouses = JSON.parse(JSON.stringify(Array.isArray(houses) ? houses : []));
   return safeHouses
@@ -373,11 +397,7 @@ function sanitizeSolutionPayload(solutionData) {
 }
 
 function toFlatDegrees(points) {
-  const flat = [];
-  sanitizeLatLngObjects(points).forEach((point) => {
-    flat.push(point.lng, point.lat);
-  });
-  return flat;
+  return toCleanLngLatPairs(points).flat();
 }
 
 const geography = [
@@ -1034,7 +1054,7 @@ function switchMap(mode) {
     hideVillageTooltip();
     clearLegacyHouseMarkers3D();
     if (selectedIssue.value === "No Electricity Access" && currentSolution.value) {
-      renderElectricitySolution3D(currentSolution.value);
+      safeRenderElectricitySolution3D(currentSolution.value);
     }
 
     if (cesiumViewer && selectedVillage.value) {
@@ -1723,12 +1743,30 @@ onMounted(async () => {
   viewer.shadows = true;
   viewer.scene.globe.enableLighting = true;
 
-  viewer.scene.screenSpaceCameraController.enableRotate = true;
-  viewer.scene.screenSpaceCameraController.enableTilt = true;
-  viewer.scene.screenSpaceCameraController.enableZoom = true;
-  viewer.scene.screenSpaceCameraController.enableLook = true;
-  viewer.scene.screenSpaceCameraController.minimumZoomDistance = 150;
-  viewer.scene.screenSpaceCameraController.maximumZoomDistance = 5000;
+  const cameraController = viewer.scene.screenSpaceCameraController;
+  cameraController.enableRotate = true;
+  cameraController.enableTranslate = true;
+  cameraController.enableTilt = true;
+  cameraController.enableZoom = true;
+  cameraController.enableLook = true;
+  cameraController.translateEventTypes = [
+    Cesium.CameraEventType.LEFT_DRAG,
+    Cesium.CameraEventType.PINCH,
+    Cesium.CameraEventType.RIGHT_DRAG
+  ];
+  cameraController.zoomEventTypes = [
+    Cesium.CameraEventType.WHEEL,
+    Cesium.CameraEventType.PINCH
+  ];
+  cameraController.tiltEventTypes = [
+    Cesium.CameraEventType.RIGHT_DRAG,
+    Cesium.CameraEventType.PINCH
+  ];
+  cameraController.inertiaSpin = 0.9;
+  cameraController.inertiaTranslate = 0.9;
+  cameraController.inertiaZoom = 0.8;
+  cameraController.minimumZoomDistance = 150;
+  cameraController.maximumZoomDistance = 5000;
 
   viewer.imageryLayers.removeAll();
   const arcGisProvider = await Cesium.ArcGisMapServerImageryProvider.fromUrl(
@@ -1787,7 +1825,7 @@ async function loadAndRenderSolution(issue) {
 
     if (mapMode.value === "3d") {
       clearLegacyHouseMarkers3D();
-      renderElectricitySolution3D({
+      safeRenderElectricitySolution3D({
         ...safeSolution,
         houses: safeHouses
       });
@@ -1815,6 +1853,13 @@ function renderElectricitySolution3D(solution) {
     .forEach((entity) => cesiumViewer.entities.remove(entity));
 
   clearLegacyHouseMarkers3D();
+
+  cesiumViewer.entities.values
+    .filter((entity) => {
+      const entityName = String(entity?.name || "").toLowerCase();
+      return entityName.includes("pole-marker") || entityName.includes("pole-dot");
+    })
+    .forEach((entity) => cesiumViewer.entities.remove(entity));
 
   const safeHouses = sanitizeHouses(solution.houses);
   const details = sanitizeElectricityDetails(solution.electricity_details);
@@ -1870,11 +1915,13 @@ function renderElectricitySolution3D(solution) {
     addElectricityHouse3D(house);
   });
 
+  const poleHeight = 18;
+
   details.forEach((item) => {
 
-    const path = sanitizeLatLngObjects(item.connection_path);
-    if (path.length >= 2) {
-      const pathFlat = toFlatDegrees(path);
+    const pathPairs = toCleanLngLatPairs(item.connection_path);
+    if (pathPairs.length >= 2) {
+      const pathFlat = pathPairs.flat();
 
       if (pathFlat.length >= 4) {
         try {
@@ -1895,26 +1942,51 @@ function renderElectricitySolution3D(solution) {
       }
     }
 
-    const poles = sanitizeLatLngObjects(item.pole_coordinates);
+    const poles = toCleanLngLatPairs(item.pole_coordinates);
     poles.forEach((pole) => {
-      const lat = pole.lat;
-      const lng = pole.lng;
+      const lng = Number(pole?.[0]);
+      const lat = Number(pole?.[1]);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+        return;
+      }
+
+      const poleDegreesHeights = [lng, lat, 0, lng, lat, poleHeight];
 
       const poleEntity = cesiumViewer.entities.add({
-        name: "electricity-pole-marker",
-        position: Cesium.Cartesian3.fromDegrees(lng, lat),
-        point: {
-          pixelSize: 5,
-          color: Cesium.Color.fromCssColorString("#2f2f2f"),
-          outlineColor: Cesium.Color.WHITE,
-          outlineWidth: 1,
-          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-          disableDepthTestDistance: Number.POSITIVE_INFINITY
+        name: "electricity-pole-3d",
+        polyline: {
+          positions: Cesium.Cartesian3.fromDegreesArrayHeights(poleDegreesHeights),
+          width: 4,
+          material: Cesium.Color.BLACK,
+          arcType: Cesium.ArcType.NONE,
+          clampToGround: false
         }
       });
       cesiumSolutionLayer.push(poleEntity.id);
+
+      const poleTopPosition = safePolePosition(lng, lat, poleHeight);
+      if (poleTopPosition) {
+        const poleTopEntity = cesiumViewer.entities.add({
+          name: "electricity-pole-top",
+          position: poleTopPosition,
+          point: {
+            pixelSize: 8,
+            color: Cesium.Color.BLACK,
+            disableDepthTestDistance: Number.POSITIVE_INFINITY
+          }
+        });
+        cesiumSolutionLayer.push(poleTopEntity.id);
+      }
     });
   });
+}
+
+function safeRenderElectricitySolution3D(solution) {
+  try {
+    renderElectricitySolution3D(solution);
+  } catch (err) {
+    console.warn("Cesium safe render prevented crash", err);
+  }
 }
 
 function isLegacyHouseMarkerEntity(entity) {
