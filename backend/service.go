@@ -576,3 +576,246 @@ func ProcessData(houses []House) ([]Area, map[string][]IssueLocation, map[string
 
 	return areas, issueLocations, issueCounts
 }
+
+// Helper: Calculate Euclidean distance between two coordinates
+func calculateDistance(lat1, lng1, lat2, lng2 float64) float64 {
+	return math.Sqrt(math.Pow(lat1-lat2, 2) + math.Pow(lng1-lng2, 2))
+}
+
+// Helper: Find cluster center (average lat/lng) of affected houses
+func findClusterCenter(houses []House) (float64, float64) {
+	if len(houses) == 0 {
+		return 0, 0
+	}
+	var sumLat, sumLng float64
+	for _, h := range houses {
+		sumLat += h.Lat
+		sumLng += h.Lng
+	}
+	return sumLat / float64(len(houses)), sumLng / float64(len(houses))
+}
+
+// Helper: Find nearest facility to a given house
+func findNearestFacility(house House, facilities []Facility) *Facility {
+	if len(facilities) == 0 {
+		return nil
+	}
+	nearest := &facilities[0]
+	minDist := calculateDistance(house.Lat, house.Lng, nearest.Lat, nearest.Lng)
+	for i := 1; i < len(facilities); i++ {
+		dist := calculateDistance(house.Lat, house.Lng, facilities[i].Lat, facilities[i].Lng)
+		if dist < minDist {
+			minDist = dist
+			nearest = &facilities[i]
+		}
+	}
+	return nearest
+}
+
+// Helper: Get coverage radius for facility type (in degrees)
+func getCoverageRadius(facilityType string) float64 {
+	radiusMap := map[string]float64{
+		"school":       0.01,
+		"hospital":     0.03,
+		"water_tank":   0.005,
+		"mobile_tower": 0.02,
+		"electricity":  0.003,
+		"drainage":     0.01,
+		"sanitation":   0.01,
+		"road":         0.015,
+	}
+	if radius, ok := radiusMap[facilityType]; ok {
+		return radius
+	}
+	return 0.01 // default
+}
+
+// Helper: Get issue-specific color for connections
+func getIssueColor(issue string) string {
+	colorMap := map[string]string{
+		"Low Drinking Water Coverage": "#2f79b5", // blue
+		"Low Toilet Coverage":         "#ff5ea8", // pink
+		"No Electricity Access":       "#ffc107", // amber
+		"Poor Road Connectivity":      "#8b6f47", // brown
+		"Poor Wastewater Management":  "#795548", // dark brown
+		"School Gap":                  "#4caf50", // green
+		"Hospital Access Gap":         "#f44336", // red
+	}
+	if color, ok := colorMap[issue]; ok {
+		return color
+	}
+	return "#999999"
+}
+
+// Helper: Filter facilities by type
+func filterFacilitiesByType(facilities []Facility, types []string) []Facility {
+	var filtered []Facility
+	typeMap := make(map[string]bool)
+	for _, t := range types {
+		typeMap[t] = true
+	}
+	for _, f := range facilities {
+		if typeMap[f.Type] {
+			filtered = append(filtered, f)
+		}
+	}
+	return filtered
+}
+
+// Main: Generate solution for an issue
+func GenerateSolution(issue string, houses []House, facilities []Facility, village string) *Solution {
+	solution := &Solution{
+		Issue:          issue,
+		AffectedHouses: []IssueLocation{},
+		Connections:    []Connection{},
+		Color:          getIssueColor(issue),
+	}
+
+	// Determine affected houses and relevant facility types based on issue
+	affectedHouses := []House{}
+	facilityTypes := []string{}
+	problemText := ""
+
+	switch issue {
+	case "Low Drinking Water Coverage":
+		for _, h := range houses {
+			if h.DrinkingWater == 0 {
+				affectedHouses = append(affectedHouses, h)
+			}
+		}
+		facilityTypes = []string{"water_tank"}
+		problemText = "Households lack access to drinking water"
+
+	case "Low Toilet Coverage":
+		for _, h := range houses {
+			if h.Toilet == 0 {
+				affectedHouses = append(affectedHouses, h)
+			}
+		}
+		facilityTypes = []string{"sanitation"}
+		problemText = "Households lack adequate toilet facilities"
+
+	case "No Electricity Access":
+		for _, h := range houses {
+			if h.Electricity == 0 {
+				affectedHouses = append(affectedHouses, h)
+			}
+		}
+		facilityTypes = []string{"electricity", "mobile_tower"}
+		problemText = "Households lack electricity access"
+
+	case "Poor Road Connectivity":
+		for _, h := range houses {
+			if h.AccessRoad == 0 {
+				affectedHouses = append(affectedHouses, h)
+			}
+		}
+		facilityTypes = []string{"road"}
+		problemText = "Households lack adequate road access"
+
+	case "Poor Wastewater Management":
+		for _, h := range houses {
+			if h.Soakpit == 0 {
+				affectedHouses = append(affectedHouses, h)
+			}
+		}
+		facilityTypes = []string{"drainage"}
+		problemText = "Households lack proper wastewater management"
+
+	case "School Gap":
+		for _, h := range houses {
+			if h.SchoolAvailable == 0 {
+				affectedHouses = append(affectedHouses, h)
+			}
+		}
+		facilityTypes = []string{"school"}
+		problemText = "School infrastructure gap in village"
+
+	case "Hospital Access Gap":
+		for _, h := range houses {
+			if h.HospitalDistance > 5 {
+				affectedHouses = append(affectedHouses, h)
+			}
+		}
+		facilityTypes = []string{"hospital"}
+		problemText = "Residents have poor access to hospital services"
+
+	default:
+		solution.Problem = "Unknown issue type"
+		solution.SolutionText = "Unable to generate solution"
+		return solution
+	}
+
+	// Add affected houses to solution
+	for _, h := range affectedHouses {
+		solution.AffectedHouses = append(solution.AffectedHouses, IssueLocation{
+			Lat: h.Lat,
+			Lng: h.Lng,
+		})
+	}
+
+	solution.Problem = problemText + fmt.Sprintf(" (%d households)", len(affectedHouses))
+
+	if len(affectedHouses) == 0 {
+		solution.SolutionText = "No affected households for this issue"
+		solution.Impact = "N/A"
+		return solution
+	}
+
+	// Filter relevant facilities
+	relevantFacilities := filterFacilitiesByType(facilities, facilityTypes)
+	coverage := getCoverageRadius(facilityTypes[0])
+
+	// Find nearest facility for each affected house and track coverage
+	coveredCount := 0
+	uncoveredHouses := []House{}
+
+	for _, h := range affectedHouses {
+		if len(relevantFacilities) == 0 {
+			uncoveredHouses = append(uncoveredHouses, h)
+			continue
+		}
+
+		nearest := findNearestFacility(h, relevantFacilities)
+		dist := calculateDistance(h.Lat, h.Lng, nearest.Lat, nearest.Lng)
+
+		solution.Connections = append(solution.Connections, Connection{
+			HouseLat:     h.Lat,
+			HouseLng:     h.Lng,
+			FacilityLat:  nearest.Lat,
+			FacilityLng:  nearest.Lng,
+			Distance:     dist,
+			FacilityName: nearest.Name,
+			Color:        solution.Color,
+		})
+
+		if dist <= coverage {
+			coveredCount++
+		} else {
+			uncoveredHouses = append(uncoveredHouses, h)
+		}
+	}
+
+	// Suggest new facility if there are uncovered households
+	if len(uncoveredHouses) > 0 {
+		centerLat, centerLng := findClusterCenter(uncoveredHouses)
+		solution.SuggestedFacility = &SuggestedFacility{
+			Lat:             centerLat,
+			Lng:             centerLng,
+			Type:            facilityTypes[0],
+			Reason:          fmt.Sprintf("Cover %d uncovered households", len(uncoveredHouses)),
+			CoveredHouses:   coveredCount,
+			UncoveredHouses: len(uncoveredHouses),
+		}
+		solution.SolutionText = fmt.Sprintf(
+			"Connect %d households to nearest %s. Build new %s at cluster center to cover remaining %d households.",
+			coveredCount, facilityTypes[0], facilityTypes[0], len(uncoveredHouses),
+		)
+	} else {
+		solution.SolutionText = fmt.Sprintf("All %d affected households can be served by existing %s facilities.", coveredCount, facilityTypes[0])
+	}
+
+	solution.Impact = fmt.Sprintf("Covers %d of %d households (%.1f%% coverage)", coveredCount, len(affectedHouses), float64(coveredCount)*100/float64(len(affectedHouses)))
+
+	return solution
+}

@@ -132,3 +132,43 @@ func Simulate(c *gin.Context) {
 	// Return updated result
 	c.JSON(http.StatusOK, areas)
 }
+
+// 🔷 SOLUTION API ⭐ — Generates solution for a selected issue
+func GetSolution(c *gin.Context) {
+	issue := c.Query("issue")
+	village := c.Query("village")
+
+	if issue == "" || village == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "Missing issue or village parameter",
+		})
+		return
+	}
+
+	houses, err := FetchHouses()
+	if err != nil {
+		log.Println("ERROR FetchHouses:", err)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "Failed to fetch data",
+		})
+		return
+	}
+
+	// Filter houses for village
+	var villageHouses []House
+	for _, house := range houses {
+		if strings.Contains(strings.ToLower(house.VillageName), strings.ToLower(village)) {
+			villageHouses = append(villageHouses, house)
+		}
+	}
+
+	facilities, facilityErr := GetFacilities(village)
+	if facilityErr != nil {
+		log.Println("ERROR GetFacilities:", facilityErr)
+		facilities = []Facility{}
+	}
+
+	solution := GenerateSolution(issue, villageHouses, facilities, village)
+
+	c.JSON(http.StatusOK, solution)
+}

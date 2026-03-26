@@ -1,5 +1,5 @@
 <template>
-  <div class="layout-root">
+  <div class="layout-root" :class="themeClass">
     <header class="page-header">
       <h1>Village Digital Twin</h1>
       <div class="top-bar card-panel">
@@ -46,6 +46,25 @@
         <div class="filter-actions">
           <button class="btn apply" :disabled="!canApply" @click="applyFilters">Apply</button>
           <button class="btn reset" @click="resetView">Reset</button>
+          <button class="btn theme-toggle" @click="toggleTheme">
+            {{ themeMode === "light" ? "Dark Mode" : "Light Mode" }}
+          </button>
+          <div class="map-toggle">
+            <button
+              class="btn toggle"
+              @click="switchMap('3d')"
+              :class="{ active: mapMode === '3d' }"
+            >
+              3D View
+            </button>
+            <button
+              class="btn toggle"
+              @click="switchMap('2d')"
+              :class="{ active: mapMode === '2d' }"
+            >
+              2D View
+            </button>
+          </div>
         </div>
       </div>
     </header>
@@ -84,6 +103,7 @@
         <h3>{{ mapHeaderTitle }}</h3>
       </div>
       <div id="cesiumContainer"></div>
+      <div id="osmContainer"></div>
       <div
         v-if="villageTooltip.visible"
         class="village-tooltip"
@@ -142,11 +162,14 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import * as Cesium from "cesium";
+import L from "leaflet";
+import "leaflet/dist/leaflet.css";
 
 const selectedArea = ref(null);
 const selectedIssue = ref(null);
+const currentSolution = ref(null);
 const selectedDistrictKey = ref("");
 const selectedTalukaKey = ref("");
 const selectedGpKey = ref("");
@@ -158,6 +181,8 @@ const issueCounts = ref({});
 const facilitiesData = ref([]);
 const isVillageApplied = ref(false);
 const markerHoverHandlerRef = ref(null);
+const mapMode = ref("3d");
+const themeMode = ref("light");
 const villageTooltip = ref({
   visible: false,
   left: 0,
@@ -166,6 +191,13 @@ const villageTooltip = ref({
   population: ""
 });
 let villageMarker = null;
+let cesiumViewer = null;
+let osmMap = null;
+let osmVillageMarker = null;
+let osmIssueLayer = null;
+let osmFacilityLayer = null;
+let osmSolutionLayer = null;
+let cesiumSolutionLayer = null;
 
 const MAHARASHTRA_VIEW = {
   lng: 75.7139,
@@ -275,6 +307,25 @@ const mapHeaderTitle = computed(() => {
     return "Maharashtra Overview";
   }
   return selectedVillage.value.label;
+});
+
+const themeClass = computed(() => `theme-${themeMode.value}`);
+
+function toggleTheme() {
+  themeMode.value = themeMode.value === "light" ? "dark" : "light";
+}
+
+function initializeTheme() {
+  const savedTheme = localStorage.getItem("digital-twin-theme");
+  if (savedTheme === "light" || savedTheme === "dark") {
+    themeMode.value = savedTheme;
+  } else {
+    themeMode.value = "light";
+  }
+}
+
+watch(themeMode, (newTheme) => {
+  localStorage.setItem("digital-twin-theme", newTheme);
 });
 
 const villageAreas = computed(() => {
@@ -491,6 +542,61 @@ function drawAffectedHouse(lat, lng, issue) {
   });
 }
 
+function getIssueColorHex(issue) {
+  if (issue === "Low Toilet Coverage") {
+    return "#ff5ea8";
+  }
+  if (issue === "Low Drinking Water Coverage") {
+    return "#2f79b5";
+  }
+  if (issue === "No Electricity Access") {
+    return "#f3be32";
+  }
+  if (issue === "Poor Road Connectivity") {
+    return "#f08a24";
+  }
+  if (issue === "Poor Wastewater Management") {
+    return "#8e5ac8";
+  }
+  if (issue === "Housing Infrastructure Need") {
+    return "#8a5a3c";
+  }
+  return "#d94545";
+}
+
+function clearOSMIssueMarkers() {
+  if (osmIssueLayer) {
+    osmIssueLayer.clearLayers();
+  }
+}
+
+function clearOSMFacilityMarkers() {
+  if (osmFacilityLayer) {
+    osmFacilityLayer.clearLayers();
+  }
+}
+
+function clearOSMVillageMarker() {
+  if (osmVillageMarker && osmMap) {
+    osmMap.removeLayer(osmVillageMarker);
+    osmVillageMarker = null;
+  }
+}
+
+function drawAffectedHouseOSM(lat, lng, issue) {
+  if (!osmIssueLayer) {
+    return;
+  }
+
+  L.circleMarker([lat, lng], {
+    radius: 7,
+    fillColor: getIssueColorHex(issue),
+    fillOpacity: 0.82,
+    color: "#1f2933",
+    weight: 1
+  }).addTo(osmIssueLayer);
+}
+
 function showVillageTooltip(villageName, population, position) {
   villageTooltip.value = {
     visible: true,
@@ -505,16 +611,140 @@ function hideVillageTooltip() {
   villageTooltip.value.visible = false;
 }
 
-function highlightIssue(issueName, areas) {
-  const viewer = viewerRef.value;
-  if (!viewer) {
+function switchMap(mode) {
+  mapMode.value = mode;
+
+  const cesiumContainer = document.getElementById("cesiumContainer");
+  const osmContainer = document.getElementById("osmContainer");
+
+  if (!cesiumContainer || !osmContainer) {
     return;
   }
 
-  // Remove previous issue houses
-  viewer.entities.values
-    .filter((entity) => entity.name === "issue-house-walls" || entity.name === "issue-house-roof" || entity.name === "issue-house-marker")
-    .forEach((entity) => viewer.entities.remove(entity));
+  if (mode === "3d") {
+    cesiumContainer.style.display = "block";
+    osmContainer.style.display = "none";
+    hideVillageTooltip();
+  } else {
+    cesiumContainer.style.display = "none";
+    osmContainer.style.display = "block";
+    hideVillageTooltip();
+    if (osmMap) {
+      setTimeout(() => osmMap.invalidateSize(), 0);
+    }
+  }
+}
+
+function initOSM() {
+  if (osmMap) {
+    return;
+  }
+
+  osmMap = L.map("osmContainer", {
+    zoomControl: true,
+    attributionControl: true
+  }).setView([MAHARASHTRA_VIEW.lat, MAHARASHTRA_VIEW.lng], 7);
+
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19
+  }).addTo(osmMap);
+
+  osmIssueLayer = L.layerGroup().addTo(osmMap);
+  osmFacilityLayer = L.layerGroup().addTo(osmMap);
+}
+
+function getFacilityEmojiForType(type) {
+  if (type === "school") {
+    return "🏫";
+  }
+  if (type === "hospital") {
+    return "🏨";
+  }
+  if (type === "water_tank") {
+    return "💧";
+  }
+  if (type === "mobile_tower") {
+    return "📡";
+  }
+  return "";
+}
+
+function addVillageMarkerOSM(village) {
+  if (!osmMap || !village) {
+    return;
+  }
+
+  clearOSMVillageMarker();
+
+  const villageName = String(village.village_name || village.label || village.name || "Village");
+  const population = Number(village.population || getVillagePopulation() || 0).toLocaleString("en-IN");
+
+  const villageIcon = L.icon({
+    iconUrl: "/marker-red.png",
+    iconSize: [38, 38],
+    iconAnchor: [19, 38]
+  });
+
+  osmVillageMarker = L.marker([Number(village.lat), Number(village.lng)], {
+    icon: villageIcon
+  }).addTo(osmMap);
+
+  osmVillageMarker.bindTooltip(
+    `<div class="leaflet-village-title">${villageName.toUpperCase()}</div><div class="leaflet-village-text">Population: ${population}</div>`,
+    {
+      className: "leaflet-village-tooltip",
+      direction: "top",
+      offset: [0, -28],
+      opacity: 1
+    }
+  );
+}
+
+function renderFacilitiesOSM(facilities) {
+  if (!osmMap || !osmFacilityLayer) {
+    return;
+  }
+
+  clearOSMFacilityMarkers();
+
+  if (!facilities || selectedIssue.value) {
+    return;
+  }
+
+  (Array.isArray(facilities) ? facilities : []).forEach((f) => {
+    const lat = Number(f?.lat);
+    const lng = Number(f?.lng);
+    const type = String(f?.type || "").toLowerCase();
+    const emoji = getFacilityEmojiForType(type);
+
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || !emoji) {
+      return;
+    }
+
+    const icon = L.divIcon({
+      className: "facility-emoji-icon",
+      html: `<span>${emoji}</span>`,
+      iconSize: [30, 30],
+      iconAnchor: [15, 15]
+    });
+
+    L.marker([lat, lng], { icon })
+      .bindTooltip(String(f.name || ""), { direction: "top", offset: [0, -8] })
+      .addTo(osmFacilityLayer);
+  });
+}
+
+function highlightIssue(issueName, areas) {
+  const viewer = viewerRef.value;
+
+  if (viewer) {
+    // Remove previous issue houses
+    viewer.entities.values
+      .filter((entity) => entity.name === "issue-house-walls" || entity.name === "issue-house-roof" || entity.name === "issue-house-marker")
+      .forEach((entity) => viewer.entities.remove(entity));
+  }
+
+  clearOSMIssueMarkers();
 
   if (!issueName) {
     return;
@@ -531,7 +761,10 @@ function highlightIssue(issueName, areas) {
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
       return;
     }
-    drawAffectedHouse(lat, lng, issueText);
+    if (viewer) {
+      drawAffectedHouse(lat, lng, issueText);
+    }
+    drawAffectedHouseOSM(lat, lng, issueText);
   });
 
   console.log(`[${issueText}] ${coords.length} houses highlighted`);
@@ -547,15 +780,25 @@ function highlightIssue(issueName, areas) {
     return;
   }
 
-  viewer.camera.flyTo({
-    destination: Cesium.Cartesian3.fromDegrees(lng, lat, 1400),
-    orientation: {
-      heading: 0,
-      pitch: Cesium.Math.toRadians(-90),
-      roll: 0
-    },
-    duration: 1
-  });
+  if (mapMode.value === "2d" && osmMap) {
+    osmMap.flyTo([lat, lng], 16, {
+      animate: true,
+      duration: 1
+    });
+    return;
+  }
+
+  if (viewer) {
+    viewer.camera.flyTo({
+      destination: Cesium.Cartesian3.fromDegrees(lng, lat, 1400),
+      orientation: {
+        heading: 0,
+        pitch: Cesium.Math.toRadians(-90),
+        roll: 0
+      },
+      duration: 1
+    });
+  }
 }
 
 function issueColor(issue) {
@@ -745,6 +988,8 @@ function renderFacilities(facilities) {
     const facility = { lat, lng, type, name: f.name || "" };
     addFacilityMarker(facility);
   });
+
+  renderFacilitiesOSM(facilities);
 }
 
 function addVillageMarker(village) {
@@ -803,29 +1048,45 @@ function addVillageMarker(village) {
 
 function renderSceneData() {
   const viewer = viewerRef.value;
-  if (!viewer) {
-    return;
+  if (viewer) {
+    viewer.entities.removeAll();
   }
 
-  // 🔥 CLEAR ALL ENTITIES INCLUDING ISSUE SQUARES
-  viewer.entities.removeAll();
+  clearOSMIssueMarkers();
+  clearOSMFacilityMarkers();
+  clearOSMVillageMarker();
+  hideVillageTooltip();
 
   if (!isVillageApplied.value || !selectedVillage.value) {
     return;
   }
 
-  const areas = villageAreas.value;
   addVillageMarker(selectedVillage.value);
-  renderFacilities(facilitiesData.value);
+  addVillageMarkerOSM(selectedVillage.value);
 
   if (selectedIssue.value) {
     highlightIssue(selectedIssue.value);
+  } else {
+    renderFacilities(facilitiesData.value);
+    renderFacilitiesOSM(facilitiesData.value);
   }
 }
 
 function flyToVillage() {
   const viewer = viewerRef.value;
-  if (!viewer || !selectedVillage.value) {
+  if (!selectedVillage.value) {
+    return;
+  }
+
+  if (mapMode.value === "2d" && osmMap) {
+    osmMap.flyTo([selectedVillage.value.lat, selectedVillage.value.lng], 16, {
+      animate: true,
+      duration: 1.2
+    });
+    return;
+  }
+
+  if (!viewer) {
     return;
   }
 
@@ -846,6 +1107,14 @@ function flyToVillage() {
 
 function flyToMaharashtra() {
   const viewer = viewerRef.value;
+  if (mapMode.value === "2d" && osmMap) {
+    osmMap.flyTo([MAHARASHTRA_VIEW.lat, MAHARASHTRA_VIEW.lng], 7, {
+      animate: true,
+      duration: 1.4
+    });
+    return;
+  }
+
   if (!viewer) {
     return;
   }
@@ -872,15 +1141,18 @@ function selectIssue(issue) {
   selectedIssue.value = issue;
   highlightIssue(issue);
 
-  const viewer = viewerRef.value;
-  if (!viewer) return;
-
   if (issue) {
     // Hide facility markers when an issue is selected
     clearFacilityShapes();
+    clearOSMFacilityMarkers();
+    // Load and render solution for this issue
+    loadAndRenderSolution(issue);
   } else {
     // Restore facility markers when no issue is selected
     renderFacilities(facilitiesData.value);
+    renderFacilitiesOSM(facilitiesData.value);
+    clearSolutionLayers();
+    currentSolution.value = null;
   }
 }
 
@@ -907,11 +1179,19 @@ async function applyFilters() {
 
   selectedIssue.value = null;
   selectedArea.value = null;
-  viewerRef.value.entities.removeAll();
+  currentSolution.value = null;
+  if (viewerRef.value) {
+    viewerRef.value.entities.removeAll();
+  }
+  clearOSMIssueMarkers();
+  clearOSMFacilityMarkers();
+  clearOSMVillageMarker();
+  clearSolutionLayers();
   isVillageApplied.value = true;
   flyToVillage();
   renderSceneData();
   renderFacilities(facilitiesData.value);
+  renderFacilitiesOSM(facilitiesData.value);
 }
 
 function onDistrictChange() {
@@ -941,14 +1221,23 @@ function onGpChange() {
 function resetView() {
   selectedIssue.value = null;
   selectedArea.value = null;
+  currentSolution.value = null;
+  hideVillageTooltip();
 
   if (viewerRef.value) {
     viewerRef.value.entities.removeAll();
   }
+  clearOSMIssueMarkers();
+  clearOSMFacilityMarkers();
+  clearOSMVillageMarker();
+  clearSolutionLayers();
 
   if (selectedVillage.value) {
     isVillageApplied.value = true;
-    createVillageMarker(selectedVillage.value);
+    addVillageMarker(selectedVillage.value);
+    addVillageMarkerOSM(selectedVillage.value);
+    renderFacilities(facilitiesData.value);
+    renderFacilitiesOSM(facilitiesData.value);
     flyToVillage();
     return;
   }
@@ -958,6 +1247,8 @@ function resetView() {
 }
 
 onMounted(async () => {
+  initializeTheme();
+
   const viewer = new Cesium.Viewer("cesiumContainer", {
     animation: false,
     timeline: false,
@@ -970,12 +1261,16 @@ onMounted(async () => {
   });
 
   viewerRef.value = viewer;
+  cesiumViewer = viewer;
 
   viewer.imageryLayers.removeAll();
   const arcGisProvider = await Cesium.ArcGisMapServerImageryProvider.fromUrl(
     "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer"
   );
   viewer.imageryLayers.addImageryProvider(arcGisProvider);
+
+  initOSM();
+  switchMap("3d");
 
   flyToMaharashtra();
 
@@ -1001,15 +1296,283 @@ onMounted(async () => {
     }
   }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
 });
+
+// Solution Layer Functions
+async function loadAndRenderSolution(issue) {
+  try {
+    clearSolutionLayers();
+    const villageName = selectedVillage.value?.label?.split(" (")[0] || "";
+    const response = await fetch(
+      `http://localhost:8080/solution?issue=${encodeURIComponent(issue)}&village=${encodeURIComponent(villageName)}`
+    );
+    const solution = await response.json();
+    currentSolution.value = solution;
+
+    if (solution?.connections?.length > 0) {
+      renderSolutionConnections3D(solution.connections);
+      renderSolutionConnections2D(solution.connections);
+    }
+
+    if (solution?.suggested_facility) {
+      renderSuggestedFacility3D(solution.suggested_facility);
+      renderSuggestedFacility2D(solution.suggested_facility);
+    }
+  } catch (error) {
+    console.error("Failed to load solution:", error);
+    currentSolution.value = null;
+  }
+}
+
+function renderSolutionConnections3D(connections) {
+  if (!cesiumViewer || !connections || connections.length === 0) return;
+
+  if (!cesiumSolutionLayer) {
+    cesiumSolutionLayer = [];
+  }
+
+  for (const conn of connections) {
+    const entity = cesiumViewer.entities.add({
+      polyline: {
+        positions: Cesium.Cartesian3.fromDegreesArray([
+          conn.facility_lng,
+          conn.facility_lat,
+          conn.house_lng,
+          conn.house_lat
+        ]),
+        width: 2,
+        material: Cesium.Color.fromCssColorString(conn.color || "#999999"),
+        clampToGround: true
+      }
+    });
+    cesiumSolutionLayer.push(entity);
+  }
+}
+
+function renderSolutionConnections2D(connections) {
+  if (!osmMap || !connections || connections.length === 0) return;
+
+  if (!osmSolutionLayer) {
+    osmSolutionLayer = L.featureGroup().addTo(osmMap);
+  }
+
+  for (const conn of connections) {
+    L.polyline(
+      [[conn.house_lat, conn.house_lng], [conn.facility_lat, conn.facility_lng]],
+      {
+        color: conn.color || "#999999",
+        weight: 2,
+        opacity: 0.7
+      }
+    ).addTo(osmSolutionLayer);
+  }
+}
+
+function renderSuggestedFacility3D(facility) {
+  if (!cesiumViewer || !facility) return;
+
+  if (!cesiumSolutionLayer) {
+    cesiumSolutionLayer = [];
+  }
+
+  // Add marker for suggested facility (green diamond)
+  const entity = cesiumViewer.entities.add({
+    position: Cesium.Cartesian3.fromDegrees(facility.lng, facility.lat, 100),
+    billboard: {
+      image: createSuggestedFacilityIcon(),
+      scale: 1.2,
+      verticalOrigin: Cesium.VerticalOrigin.BOTTOM
+    },
+    label: {
+      text: `Suggested ${facility.type}`,
+      font: "12px sans-serif",
+      fillColor: Cesium.Color.WHITE,
+      outlineColor: Cesium.Color.BLACK,
+      outlineWidth: 2,
+      style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+      pixelOffset: new Cesium.Cartesian2(0, -20),
+      showBackground: true,
+      backgroundColor: Cesium.Color.BLACK,
+      backgroundPadding: new Cesium.Cartesian2(6, 4)
+    }
+  });
+  cesiumSolutionLayer.push(entity);
+}
+
+function renderSuggestedFacility2D(facility) {
+  if (!osmMap || !facility) return;
+
+  if (!osmSolutionLayer) {
+    osmSolutionLayer = L.featureGroup().addTo(osmMap);
+  }
+
+  const icon = L.divIcon({
+    className: "suggested-facility-icon",
+    html: `
+      <div style="
+        width: 32px;
+        height: 32px;
+        background-color: #4CAF50;
+        border: 2px solid white;
+        border-radius: 50%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 18px;
+        box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+      ">
+        ✓
+      </div>
+    `,
+    iconSize: [32, 32],
+    iconAnchor: [16, 32],
+    popupAnchor: [0, -32]
+  });
+
+  L.marker([facility.lat, facility.lng], { icon })
+    .bindPopup(`<strong>Suggested ${facility.type}</strong><br/>${facility.reason}`)
+    .addTo(osmSolutionLayer);
+}
+
+function createSuggestedFacilityIcon() {
+  // Create a simple canvas-based icon for suggested facility
+  const canvas = document.createElement("canvas");
+  canvas.width = 32;
+  canvas.height = 32;
+  const ctx = canvas.getContext("2d");
+
+  // Draw green circle
+  ctx.fillStyle = "#4CAF50";
+  ctx.strokeStyle = "white";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(16, 16, 14, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Draw checkmark
+  ctx.strokeStyle = "white";
+  ctx.lineWidth = 3;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  ctx.moveTo(10, 16);
+  ctx.lineTo(14, 20);
+  ctx.lineTo(22, 12);
+  ctx.stroke();
+
+  return canvas.toDataURL();
+}
+
+function clearSolutionLayers() {
+  if (cesiumSolutionLayer) {
+    if (Array.isArray(cesiumSolutionLayer)) {
+      cesiumSolutionLayer.forEach((entity) => {
+        cesiumViewer?.entities.removeById(entity.id);
+      });
+    }
+    cesiumSolutionLayer = null;
+  }
+
+  if (osmSolutionLayer) {
+    osmSolutionLayer.clearLayers();
+    osmSolutionLayer = null;
+  }
+}
 </script>
 
 <style scoped>
 .layout-root {
+  --bg-grad-start: #f2f5f8;
+  --bg-grad-end: #e8edf3;
+  --text-primary: #1b2a39;
+  --title-color: #22384a;
+  --panel-bg: rgba(255, 255, 255, 0.82);
+  --panel-border: rgba(222, 232, 241, 0.9);
+  --panel-shadow: rgba(25, 56, 82, 0.14);
+  --label-color: #4a6278;
+  --select-bg: #f8fbff;
+  --select-border: #d6e1ea;
+  --select-text: #1f3346;
+  --select-disabled-bg: #eef3f8;
+  --select-disabled-text: #8a9bad;
+  --btn-reset-bg: #f3f6fa;
+  --btn-reset-border: #c9d8e5;
+  --btn-reset-text: #2f4a62;
+  --btn-toggle-bg: #f3f6fa;
+  --btn-toggle-border: #c9d8e5;
+  --btn-toggle-text: #2f4a62;
+  --map-header-bg: rgba(255, 255, 255, 0.86);
+  --map-header-border: rgba(218, 231, 243, 0.95);
+  --panel-subtitle: #577086;
+  --chip-bg: #f8fbff;
+  --chip-border: #d8e4ee;
+  --chip-text: #1f3346;
+  --chip-meta: #2c5f95;
+  --chip-hover-bg: #eef5fb;
+  --chip-hover-border: #84a8c9;
+  --chip-active-bg: #e7f2ff;
+  --chip-active-border: #4e87b8;
+  --chip-neutral-border: #a6c2d9;
+  --scorecard-bg: #f8fbff;
+  --scorecard-border: #dbe5ee;
+  --detail-label: #4f687d;
+  --tooltip-bg: #f7f8fa;
+  --tooltip-border: rgba(210, 214, 220, 0.95);
+  --tooltip-title: #0a3760;
+  --tooltip-text: #34363b;
+  --leaflet-tooltip-bg: #f7f8fa;
+  --leaflet-tooltip-text: #1b2a39;
+}
+
+.layout-root.theme-dark {
+  --bg-grad-start: #111826;
+  --bg-grad-end: #0a111d;
+  --text-primary: #dbe7f3;
+  --title-color: #f2f7ff;
+  --panel-bg: rgba(17, 26, 38, 0.86);
+  --panel-border: rgba(76, 95, 119, 0.55);
+  --panel-shadow: rgba(2, 7, 15, 0.45);
+  --label-color: #afc3d9;
+  --select-bg: #0f1a2a;
+  --select-border: #38506a;
+  --select-text: #dbe7f3;
+  --select-disabled-bg: #111b2b;
+  --select-disabled-text: #8195ab;
+  --btn-reset-bg: #132338;
+  --btn-reset-border: #3d5875;
+  --btn-reset-text: #c8d8e8;
+  --btn-toggle-bg: #132338;
+  --btn-toggle-border: #3d5875;
+  --btn-toggle-text: #c8d8e8;
+  --map-header-bg: rgba(15, 26, 40, 0.9);
+  --map-header-border: rgba(73, 96, 122, 0.6);
+  --panel-subtitle: #9fb5cd;
+  --chip-bg: #0f1a2a;
+  --chip-border: #2f4863;
+  --chip-text: #d4e3f2;
+  --chip-meta: #8eb6de;
+  --chip-hover-bg: #17263a;
+  --chip-hover-border: #5b7ea1;
+  --chip-active-bg: #173251;
+  --chip-active-border: #4e87b8;
+  --chip-neutral-border: #4b6b8b;
+  --scorecard-bg: #0f1a2a;
+  --scorecard-border: #2f4863;
+  --detail-label: #aac1d8;
+  --tooltip-bg: #101d2f;
+  --tooltip-border: rgba(82, 104, 131, 0.7);
+  --tooltip-title: #e5f0fb;
+  --tooltip-text: #c0d1e3;
+  --leaflet-tooltip-bg: #101d2f;
+  --leaflet-tooltip-text: #dbe7f3;
+}
+
+.layout-root {
   position: relative;
   width: 100vw;
   height: 100vh;
-  background: linear-gradient(180deg, #f2f5f8 0%, #e8edf3 100%);
-  color: #1b2a39;
+  background: linear-gradient(180deg, var(--bg-grad-start) 0%, var(--bg-grad-end) 100%);
+  color: var(--text-primary);
   font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
   overflow: hidden;
 }
@@ -1027,14 +1590,14 @@ onMounted(async () => {
   text-align: center;
   font-size: 28px;
   letter-spacing: 0.2px;
-  color: #22384a;
+  color: var(--title-color);
 }
 
 .card-panel {
-  background: rgba(255, 255, 255, 0.82);
-  border: 1px solid rgba(222, 232, 241, 0.9);
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
   border-radius: 16px;
-  box-shadow: 0 10px 30px rgba(25, 56, 82, 0.14);
+  box-shadow: 0 10px 30px var(--panel-shadow);
   backdrop-filter: blur(10px);
 }
 
@@ -1055,29 +1618,47 @@ onMounted(async () => {
 .filter-item label {
   font-size: 12px;
   font-weight: 600;
-  color: #4a6278;
+  color: var(--label-color);
 }
 
 .filter-item select {
   width: 100%;
-  border: 1px solid #d6e1ea;
+  border: 1px solid var(--select-border);
   border-radius: 10px;
   padding: 9px 10px;
-  background: #f8fbff;
-  color: #1f3346;
+  background: var(--select-bg);
+  color: var(--select-text);
   font-size: 14px;
   outline: none;
 }
 
 .filter-item select:disabled {
-  background: #eef3f8;
-  color: #8a9bad;
+  background: var(--select-disabled-bg);
+  color: var(--select-disabled-text);
 }
 
 .filter-actions {
   display: flex;
   align-items: end;
   gap: 8px;
+}
+
+.map-toggle {
+  display: flex;
+  gap: 8px;
+}
+
+.map-toggle .btn.toggle {
+  background: var(--btn-toggle-bg);
+  border-color: var(--btn-toggle-border);
+  color: var(--btn-toggle-text);
+  padding: 8px 12px;
+}
+
+.map-toggle .btn.toggle.active {
+  background: #2e7d32;
+  border-color: #2e7d32;
+  color: #ffffff;
 }
 
 .btn {
@@ -1100,9 +1681,15 @@ onMounted(async () => {
 }
 
 .btn.reset {
-  background: #f3f6fa;
-  border-color: #c9d8e5;
-  color: #2f4a62;
+  background: var(--btn-reset-bg);
+  border-color: var(--btn-reset-border);
+  color: var(--btn-reset-text);
+}
+
+.btn.theme-toggle {
+  background: var(--btn-reset-bg);
+  border-color: var(--btn-reset-border);
+  color: var(--btn-reset-text);
 }
 
 .map-wrap {
@@ -1124,9 +1711,9 @@ onMounted(async () => {
   max-width: 320px;
   padding: 16px 20px;
   border-radius: 16px;
-  background: #f7f8fa;
+  background: var(--tooltip-bg);
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.18);
-  border: 1px solid rgba(210, 214, 220, 0.95);
+  border: 1px solid var(--tooltip-border);
 }
 
 .village-tooltip::after {
@@ -1137,9 +1724,9 @@ onMounted(async () => {
   width: 18px;
   height: 18px;
   transform: translateX(-50%) rotate(45deg);
-  background: #f7f8fa;
-  border-right: 1px solid rgba(210, 214, 220, 0.95);
-  border-bottom: 1px solid rgba(210, 214, 220, 0.95);
+  background: var(--tooltip-bg);
+  border-right: 1px solid var(--tooltip-border);
+  border-bottom: 1px solid var(--tooltip-border);
 }
 
 .village-tooltip-title {
@@ -1148,7 +1735,7 @@ onMounted(async () => {
   line-height: 1;
   font-weight: 800;
   letter-spacing: 0.8px;
-  color: #0a3760;
+  color: var(--tooltip-title);
   text-transform: uppercase;
 }
 
@@ -1156,7 +1743,7 @@ onMounted(async () => {
   margin: 12px 0 0;
   font-size: 22px;
   line-height: 1.2;
-  color: #34363b;
+  color: var(--tooltip-text);
 }
 
 .map-header {
@@ -1164,10 +1751,10 @@ onMounted(async () => {
   top: 10px;
   left: 12px;
   z-index: 10;
-  background: rgba(255, 255, 255, 0.86);
+  background: var(--map-header-bg);
   border-radius: 10px;
   padding: 8px 12px;
-  border: 1px solid rgba(218, 231, 243, 0.95);
+  border: 1px solid var(--map-header-border);
 }
 
 .map-header h3 {
@@ -1178,6 +1765,48 @@ onMounted(async () => {
 #cesiumContainer {
   width: 100%;
   height: 100%;
+}
+
+#osmContainer {
+  width: 100%;
+  height: 100%;
+  display: none;
+}
+
+:deep(.facility-emoji-icon) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  line-height: 1;
+  text-align: center;
+}
+
+:deep(.leaflet-village-tooltip) {
+  border: 1px solid var(--tooltip-border);
+  border-radius: 16px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.18);
+  background: var(--leaflet-tooltip-bg);
+  color: var(--leaflet-tooltip-text);
+  padding: 12px 16px;
+}
+
+:deep(.leaflet-village-tooltip::before) {
+  border-top-color: var(--leaflet-tooltip-bg);
+}
+
+:deep(.leaflet-village-title) {
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--tooltip-title);
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+}
+
+:deep(.leaflet-village-text) {
+  margin-top: 6px;
+  font-size: 14px;
+  color: var(--tooltip-text);
 }
 
 .left-panel,
@@ -1208,7 +1837,7 @@ onMounted(async () => {
 
 .panel-subtitle {
   margin: 0 0 14px;
-  color: #577086;
+  color: var(--panel-subtitle);
   font-size: 12px;
 }
 
@@ -1216,13 +1845,13 @@ onMounted(async () => {
   width: 100%;
   margin-bottom: 8px;
   padding: 10px 12px;
-  border: 1px solid #d8e4ee;
+  border: 1px solid var(--chip-border);
   border-radius: 10px;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  background: #f8fbff;
-  color: #1f3346;
+  background: var(--chip-bg);
+  color: var(--chip-text);
   cursor: pointer;
   transition: background 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
 }
@@ -1233,23 +1862,23 @@ onMounted(async () => {
 }
 
 .issue-chip span {
-  color: #2c5f95;
+  color: var(--chip-meta);
   font-weight: 600;
 }
 
 .issue-chip:hover {
-  border-color: #84a8c9;
-  background: #eef5fb;
+  border-color: var(--chip-hover-border);
+  background: var(--chip-hover-bg);
   transform: translateY(-1px);
 }
 
 .issue-chip.active {
-  background: #e7f2ff;
-  border-color: #4e87b8;
+  background: var(--chip-active-bg);
+  border-color: var(--chip-active-border);
 }
 
 .issue-chip.neutral {
-  border-color: #a6c2d9;
+  border-color: var(--chip-neutral-border);
 }
 
 .issue-chip.clear {
@@ -1284,7 +1913,7 @@ onMounted(async () => {
 }
 
 .right-panel b {
-  color: #4f687d;
+  color: var(--detail-label);
 }
 
 .details-title {
@@ -1294,9 +1923,14 @@ onMounted(async () => {
 .scorecard {
   margin-bottom: 12px;
   padding: 12px;
-  border: 1px solid #dbe5ee;
+  border: 1px solid var(--scorecard-border);
   border-radius: 12px;
-  background: #f8fbff;
+  background: var(--scorecard-bg);
+}
+
+.layout-root.theme-dark #cesiumContainer :deep(canvas),
+.layout-root.theme-dark #osmContainer :deep(.leaflet-tile) {
+  filter: brightness(0.8) contrast(1.08) saturate(0.88);
 }
 
 .scorecard p {
@@ -1366,6 +2000,11 @@ onMounted(async () => {
     justify-content: flex-end;
   }
 
+  .map-toggle {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
   .map-wrap {
     left: 16px;
     right: 16px;
@@ -1402,9 +2041,18 @@ onMounted(async () => {
 
   .filter-actions {
     justify-content: stretch;
+    flex-wrap: wrap;
   }
 
   .filter-actions .btn {
+    flex: 1;
+  }
+
+  .map-toggle {
+    width: 100%;
+  }
+
+  .map-toggle .btn.toggle {
     flex: 1;
   }
 

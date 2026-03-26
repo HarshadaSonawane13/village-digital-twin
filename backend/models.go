@@ -96,3 +96,35 @@ type Area struct {
 
 	VillageName string `json:"village_name"`
 }
+
+type Connection struct {
+	HouseLat     float64 `json:"house_lat"`
+	HouseLng     float64 `json:"house_lng"`
+	FacilityLat  float64 `json:"facility_lat"`
+	FacilityLng  float64 `json:"facility_lng"`
+	Distance     float64 `json:"distance"`
+	FacilityName string  `json:"facility_name"`
+	Color        string  `json:"color"`
+}
+
+type SuggestedFacility struct {
+	Lat             float64 `json:"lat"`
+	Lng             float64 `json:"lng"`
+	Type            string  `json:"type"`
+	Reason          string  `json:"reason"`
+	CoveredHouses   int     `json:"covered_houses"`
+	UncoveredHouses int     `json:"uncovered_houses"`
+}
+
+type Solution struct {
+	Issue               string             `json:"issue"`
+	AffectedHouses      []IssueLocation    `json:"affected_houses"`
+	Connections         []Connection       `json:"connections"`
+	SuggestedFacility   *SuggestedFacility `json:"suggested_facility"`
+	Problem             string             `json:"problem"`
+	SolutionText        string             `json:"solution"`
+	Impact              string             `json:"impact"`
+	Distance            string             `json:"distance"`
+	NearestFacilityName string             `json:"nearest_facility_name"`
+	Color               string             `json:"color"`
+}

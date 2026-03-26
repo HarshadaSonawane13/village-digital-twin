@@ -25,6 +25,7 @@ func main() {
 	// 🔷 ROUTES
 	r.GET("/areas", GetAreas)
 	r.POST("/simulate", Simulate)
+	r.GET("/solution", GetSolution)
 
 	r.Run(":8080")
 }
