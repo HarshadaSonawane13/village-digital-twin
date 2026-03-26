@@ -124,6 +124,39 @@ type ElectricitySolutionHouse struct {
 	PoleCoordinates         []PathCoordinate `json:"pole_coordinates"`
 }
 
+type WaterSource struct {
+	Name       string  `json:"name"`
+	Type       string  `json:"type"`
+	Lat        float64 `json:"lat"`
+	Lng        float64 `json:"lng"`
+	IsProposed bool    `json:"is_proposed,omitempty"`
+}
+
+type WaterSolutionHouse struct {
+	HouseID          int              `json:"house_id"`
+	AffectedHouse    PathCoordinate   `json:"affected_house"`
+	NearestSource    *WaterSource     `json:"nearest_source,omitempty"`
+	DistanceMeters   float64          `json:"distance_meters"`
+	SolutionType     string           `json:"solution_type"`
+	ConnectionPath   []PathCoordinate `json:"connection_path"`
+	MainPipelinePath []PathCoordinate `json:"main_pipeline_path,omitempty"`
+	BranchPath       []PathCoordinate `json:"branch_path,omitempty"`
+	HousePath        []PathCoordinate `json:"house_path,omitempty"`
+	ClusterID        int              `json:"cluster_id,omitempty"`
+	RequiresHandpump bool             `json:"requires_handpump"`
+}
+
+type WaterAnalysis struct {
+	AffectedHouses     int     `json:"affected_houses"`
+	AffectedPopulation int     `json:"affected_population"`
+	CoveragePercent    float64 `json:"coverage_percent"`
+	GapPercent         float64 `json:"gap_percent"`
+	PipelineLength     float64 `json:"pipeline_length"`
+	HandpumpRequired   int     `json:"handpump_required"`
+	ClustersDetected   int     `json:"clusters_detected"`
+	SolutionType       string  `json:"solution_type"`
+}
+
 type ElectrifiedHouse struct {
 	HouseID int     `json:"house_id"`
 	Lat     float64 `json:"lat"`
@@ -140,16 +173,20 @@ type SuggestedFacility struct {
 }
 
 type Solution struct {
-	Issue               string                     `json:"issue"`
-	AffectedHouses      []IssueLocation            `json:"affected_houses"`
-	Connections         []Connection               `json:"connections"`
-	ElectricityDetails  []ElectricitySolutionHouse `json:"electricity_details,omitempty"`
-	ElectrifiedHouses   []ElectrifiedHouse         `json:"electrified_houses,omitempty"`
-	SuggestedFacility   *SuggestedFacility         `json:"suggested_facility"`
-	Problem             string                     `json:"problem"`
-	SolutionText        string                     `json:"solution"`
-	Impact              string                     `json:"impact"`
-	Distance            string                     `json:"distance"`
-	NearestFacilityName string                     `json:"nearest_facility_name"`
-	Color               string                     `json:"color"`
+	Issue                string                     `json:"issue"`
+	AffectedHouses       []IssueLocation            `json:"affected_houses"`
+	Connections          []Connection               `json:"connections"`
+	ElectricityDetails   []ElectricitySolutionHouse `json:"electricity_details,omitempty"`
+	ElectrifiedHouses    []ElectrifiedHouse         `json:"electrified_houses,omitempty"`
+	WaterDetails         []WaterSolutionHouse       `json:"water_details,omitempty"`
+	WaterSources         []WaterSource              `json:"water_sources,omitempty"`
+	WaterAvailableHouses []ElectrifiedHouse         `json:"water_available_houses,omitempty"`
+	WaterAnalysis        *WaterAnalysis             `json:"water_analysis,omitempty"`
+	SuggestedFacility    *SuggestedFacility         `json:"suggested_facility"`
+	Problem              string                     `json:"problem"`
+	SolutionText         string                     `json:"solution"`
+	Impact               string                     `json:"impact"`
+	Distance             string                     `json:"distance"`
+	NearestFacilityName  string                     `json:"nearest_facility_name"`
+	Color                string                     `json:"color"`
 }
