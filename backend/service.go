@@ -158,7 +158,9 @@ func createPolygon(lat, lng float64) [][]float64 {
 }
 
 // 🔷 STEP 4: MAIN DIGITAL TWIN LOGIC WITH EXTENDED SURVEY DATA
-func ProcessData(houses []House) ([]Area, map[string][]IssueLocation, map[string]int) {
+func ProcessData(houses []House, facilities []Facility) ([]Area, map[string][]IssueLocation, map[string]int) {
+	schoolFacilities := filterFacilitiesByType(facilities, []string{"school"})
+	hospitalFacilities := filterFacilitiesByType(facilities, []string{"hospital"})
 
 	// 🔥 BUILD ISSUE COUNTS DIRECTLY FROM SURVEY VALUES
 	issueCounts := map[string]int{
@@ -170,6 +172,7 @@ func ProcessData(houses []House) ([]Area, map[string][]IssueLocation, map[string
 		"Housing Infrastructure Need": 0,
 		"Anganwadi Gap":               0,
 		"School Gap":                  0,
+		"Hospital Access Gap":         0,
 	}
 
 	// 🔥 BUILD ISSUE LOCATIONS DIRECTLY FROM HOUSES (NO AREA GROUPING)
@@ -182,6 +185,7 @@ func ProcessData(houses []House) ([]Area, map[string][]IssueLocation, map[string
 		"Housing Infrastructure Need": {},
 		"Anganwadi Gap":               {},
 		"School Gap":                  {},
+		"Hospital Access Gap":         {},
 	}
 
 	for _, h := range houses {
@@ -251,11 +255,22 @@ func ProcessData(houses []House) ([]Area, map[string][]IssueLocation, map[string
 			)
 		}
 
-		// School issue
-		if h.SchoolAvailable == 0 {
+		// School issue: mark gap if nearest school is farther than threshold.
+		if hasFacilityGapByDistance(h, schoolFacilities, schoolCoverageThresholdMeters) {
 			issueCounts["School Gap"]++
 			issueLocations["School Gap"] = append(
 				issueLocations["School Gap"],
+				IssueLocation{Lat: lat, Lng: lng},
+			)
+		}
+
+		// Hospital issue: affected if survey says >5km OR no hospital is reachable within 5km.
+		hospitalDistanceGap := h.HospitalDistance > 5
+		hospitalFacilityGap := hasFacilityGapByDistance(h, hospitalFacilities, hospitalCoverageThresholdMeters)
+		if hospitalDistanceGap || hospitalFacilityGap {
+			issueCounts["Hospital Access Gap"]++
+			issueLocations["Hospital Access Gap"] = append(
+				issueLocations["Hospital Access Gap"],
 				IssueLocation{Lat: lat, Lng: lng},
 			)
 		}
@@ -1143,6 +1158,209 @@ func generateToiletSolution(solution *Solution, houses []House) *Solution {
 	return solution
 }
 
+func classifyHospitalFacilityType(clusterSize int) string {
+	if clusterSize <= 3 {
+		return "mobile_medical_unit"
+	}
+	if clusterSize <= 10 {
+		return "health_sub_center"
+	}
+	return "primary_health_center"
+}
+
+func generateHospitalSolution(solution *Solution, houses []House, facilities []Facility) *Solution {
+	totalHouses := len(houses)
+	if totalHouses == 0 {
+		solution.HospitalDetails = []HospitalProposedFacility{}
+		solution.HospitalPlan = &HospitalInfraPlan{
+			SolutionType:          "hospital_infra_plan",
+			IndividualMobileUnits: 0,
+			SubCenters:            0,
+			PrimaryCenters:        0,
+			ProposedFacilities:    []HospitalProposedFacility{},
+		}
+		solution.HospitalAnalysis = &HospitalAnalysis{}
+		solution.Problem = "No households found for hospital access evaluation"
+		solution.SolutionText = "No intervention required"
+		solution.Impact = "N/A"
+		return solution
+	}
+
+	affected := []House{}
+	covered := 0
+	affectedPopulation := 0
+	hospitalFacilities := filterFacilitiesByType(facilities, []string{"hospital"})
+	totalHospitals := len(hospitalFacilities)
+	totalPopulation := 0
+
+	nearestHospitalDistanceKm := func(h House) float64 {
+		if len(hospitalFacilities) == 0 {
+			return math.Inf(1)
+		}
+
+		minDistanceKm := math.MaxFloat64
+		for i := range hospitalFacilities {
+			distanceKm := calculateDistanceMeters(h.Lat, h.Lng, hospitalFacilities[i].Lat, hospitalFacilities[i].Lng) / 1000.0
+			if distanceKm < minDistanceKm {
+				minDistanceKm = distanceKm
+			}
+		}
+
+		if minDistanceKm == math.MaxFloat64 {
+			return math.Inf(1)
+		}
+		return minDistanceKm
+	}
+
+	for _, h := range houses {
+		totalPopulation += h.Members
+
+		distanceKm := nearestHospitalDistanceKm(h)
+		travelTimeMinutes := (distanceKm / 30.0) * 60.0
+
+		conditionA := distanceKm > 5
+		conditionB := h.HospitalDistance > 5
+		conditionC := h.RoadMissing == 1 && distanceKm > 2
+		conditionD := travelTimeMinutes > 20
+
+		if conditionA || conditionB || conditionC || conditionD {
+			affected = append(affected, h)
+			affectedPopulation += h.Members
+			solution.AffectedHouses = append(solution.AffectedHouses, IssueLocation{Lat: h.Lat, Lng: h.Lng})
+		} else {
+			covered++
+		}
+	}
+
+	overloadFlag := false
+	populationPerHospital := 0.0
+	if totalHospitals == 0 {
+		overloadFlag = true
+	} else {
+		populationPerHospital = float64(totalPopulation) / float64(totalHospitals)
+		overloadFlag = populationPerHospital > 25000
+	}
+
+	if len(affected) == 0 && !overloadFlag {
+		solution.HospitalDetails = []HospitalProposedFacility{}
+		solution.HospitalPlan = &HospitalInfraPlan{
+			SolutionType:          "hospital_infra_plan",
+			IndividualMobileUnits: 0,
+			SubCenters:            0,
+			PrimaryCenters:        0,
+			ProposedFacilities:    []HospitalProposedFacility{},
+		}
+		solution.HospitalAnalysis = &HospitalAnalysis{}
+		solution.Problem = "No households with hospital access gap"
+		solution.SolutionText = "No intervention required"
+		solution.Impact = "N/A"
+		return solution
+	}
+
+	clusters, _ := detectWaterClusters(affected, 500, 1)
+	solution.Connections = []Connection{}
+	solution.HospitalDetails = []HospitalProposedFacility{}
+
+	mobileUnits := 0
+	subCenters := 0
+	primaryCenters := 0
+
+	for _, cluster := range clusters {
+		coveredHouses := make([]int, 0, len(cluster.HouseIdx))
+		peopleImpacted := 0
+		connectionPaths := make([][]PathCoordinate, 0, len(cluster.HouseIdx))
+
+		for _, idx := range cluster.HouseIdx {
+			h := affected[idx]
+			coveredHouses = append(coveredHouses, h.HouseID)
+			peopleImpacted += h.Members
+			connectionPath := []PathCoordinate{{Lat: cluster.CenterLat, Lng: cluster.CenterLng}, {Lat: h.Lat, Lng: h.Lng}}
+			connectionPaths = append(connectionPaths, connectionPath)
+			solution.Connections = append(solution.Connections, Connection{
+				HouseLat:     h.Lat,
+				HouseLng:     h.Lng,
+				FacilityLat:  cluster.CenterLat,
+				FacilityLng:  cluster.CenterLng,
+				Distance:     calculateDistanceMeters(h.Lat, h.Lng, cluster.CenterLat, cluster.CenterLng),
+				FacilityName: "Proposed Healthcare Facility",
+				Color:        "#1e88e5",
+			})
+		}
+
+		facilityType := classifyHospitalFacilityType(len(cluster.HouseIdx))
+		switch facilityType {
+		case "mobile_medical_unit":
+			mobileUnits++
+		case "health_sub_center":
+			subCenters++
+		default:
+			primaryCenters++
+		}
+
+		solution.HospitalDetails = append(solution.HospitalDetails, HospitalProposedFacility{
+			ClusterID:       cluster.ID,
+			Type:            facilityType,
+			Lat:             cluster.CenterLat,
+			Lng:             cluster.CenterLng,
+			CoveredHouses:   coveredHouses,
+			PeopleImpacted:  peopleImpacted,
+			ConnectionPaths: connectionPaths,
+		})
+	}
+
+	if overloadFlag {
+		centerLat, centerLng := findClusterCenter(houses)
+		overloadFacility := HospitalProposedFacility{
+			ClusterID:       len(solution.HospitalDetails) + 1,
+			Type:            "primary_health_center",
+			Lat:             centerLat,
+			Lng:             centerLng,
+			CoveredHouses:   []int{},
+			PeopleImpacted:  totalPopulation,
+			ConnectionPaths: [][]PathCoordinate{},
+		}
+		solution.HospitalDetails = append(solution.HospitalDetails, overloadFacility)
+		primaryCenters++
+	}
+
+	coveragePercent := 0.0
+	gapPercent := 0.0
+	if totalHouses > 0 {
+		coveragePercent = (float64(covered) / float64(totalHouses)) * 100
+		gapPercent = (float64(len(affected)) / float64(totalHouses)) * 100
+	}
+
+	solution.HospitalPlan = &HospitalInfraPlan{
+		SolutionType:          "hospital_infra_plan",
+		IndividualMobileUnits: mobileUnits,
+		SubCenters:            subCenters,
+		PrimaryCenters:        primaryCenters,
+		ProposedFacilities:    solution.HospitalDetails,
+	}
+
+	solution.HospitalAnalysis = &HospitalAnalysis{
+		AffectedHouses:     len(affected),
+		AffectedPopulation: affectedPopulation,
+		CoveragePercent:    math.Round(coveragePercent*100) / 100,
+		GapPercent:         math.Round(gapPercent*100) / 100,
+		MobileUnits:        mobileUnits,
+		SubCenters:         subCenters,
+		PrimaryCenters:     primaryCenters,
+		Clusters:           len(clusters),
+		SolutionType:       "hospital_infra_plan",
+	}
+
+	solution.Problem = fmt.Sprintf("Households with poor hospital access (%d households)", len(affected))
+	solution.SolutionText = fmt.Sprintf("Deploy %d mobile medical unit(s), establish %d health sub center(s), and construct %d primary health center(s) based on clustered demand.", mobileUnits, subCenters, primaryCenters)
+	if overloadFlag {
+		solution.Impact = fmt.Sprintf("Coverage %.1f%% with %d affected households; village hospital load is high (%.0f people per hospital), so additional primary care capacity is proposed.", coveragePercent, len(affected), populationPerHospital)
+	} else {
+		solution.Impact = fmt.Sprintf("Coverage %.1f%% with %d affected households; proposed healthcare infrastructure targets 100%% access within 5 km.", coveragePercent, len(affected))
+	}
+
+	return solution
+}
+
 func generateWaterSolution(solution *Solution, houses []House, facilities []Facility) *Solution {
 	totalHouses := len(houses)
 	affected := []House{}
@@ -1543,6 +1761,38 @@ func findNearestFacility(house House, facilities []Facility) *Facility {
 	return nearest
 }
 
+const schoolCoverageThresholdMeters = 2000.0
+const hospitalCoverageThresholdMeters = 5000.0
+
+func findNearestFacilityDistanceMeters(house House, facilities []Facility) (float64, bool) {
+	if len(facilities) == 0 {
+		return 0, false
+	}
+
+	minDist := math.MaxFloat64
+	for i := range facilities {
+		dist := calculateDistanceMeters(house.Lat, house.Lng, facilities[i].Lat, facilities[i].Lng)
+		if dist < minDist {
+			minDist = dist
+		}
+	}
+
+	if minDist == math.MaxFloat64 {
+		return 0, false
+	}
+
+	return minDist, true
+}
+
+func hasFacilityGapByDistance(house House, facilities []Facility, thresholdMeters float64) bool {
+	distanceMeters, ok := findNearestFacilityDistanceMeters(house, facilities)
+	if !ok {
+		// No facility available means house is uncovered.
+		return true
+	}
+	return distanceMeters > thresholdMeters
+}
+
 // Helper: Get coverage radius for facility type (in degrees)
 func getCoverageRadius(facilityType string) float64 {
 	radiusMap := map[string]float64{
@@ -1636,8 +1886,9 @@ func GenerateSolution(issue string, houses []House, facilities []Facility, villa
 		problemText = "Households lack proper wastewater management"
 
 	case "School Gap":
+		schoolFacilities := filterFacilitiesByType(facilities, []string{"school"})
 		for _, h := range houses {
-			if h.SchoolAvailable == 0 {
+			if hasFacilityGapByDistance(h, schoolFacilities, schoolCoverageThresholdMeters) {
 				affectedHouses = append(affectedHouses, h)
 			}
 		}
@@ -1645,13 +1896,7 @@ func GenerateSolution(issue string, houses []House, facilities []Facility, villa
 		problemText = "School infrastructure gap in village"
 
 	case "Hospital Access Gap":
-		for _, h := range houses {
-			if h.HospitalDistance > 5 {
-				affectedHouses = append(affectedHouses, h)
-			}
-		}
-		facilityTypes = []string{"hospital"}
-		problemText = "Residents have poor access to hospital services"
+		return generateHospitalSolution(solution, houses, facilities)
 
 	default:
 		solution.Problem = "Unknown issue type"
@@ -1678,6 +1923,9 @@ func GenerateSolution(issue string, houses []House, facilities []Facility, villa
 	// Filter relevant facilities
 	relevantFacilities := filterFacilitiesByType(facilities, facilityTypes)
 	coverage := getCoverageRadius(facilityTypes[0])
+	if issue == "School Gap" {
+		coverage = schoolCoverageThresholdMeters
+	}
 
 	// Find nearest facility for each affected house and track coverage
 	coveredCount := 0
@@ -1691,6 +1939,9 @@ func GenerateSolution(issue string, houses []House, facilities []Facility, villa
 
 		nearest := findNearestFacility(h, relevantFacilities)
 		dist := calculateDistance(h.Lat, h.Lng, nearest.Lat, nearest.Lng)
+		if issue == "School Gap" {
+			dist = calculateDistanceMeters(h.Lat, h.Lng, nearest.Lat, nearest.Lng)
+		}
 
 		solution.Connections = append(solution.Connections, Connection{
 			HouseLat:     h.Lat,

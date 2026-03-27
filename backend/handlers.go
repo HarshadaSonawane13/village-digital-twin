@@ -30,12 +30,12 @@ func GetAreas(c *gin.Context) {
 			}
 		}
 
-		areas, issueLocations, issueCounts := ProcessData(filteredHouses)
 		facilities, facilityErr := GetFacilities(village)
 		if facilityErr != nil {
 			log.Println("ERROR GetFacilities:", facilityErr)
 			facilities = []Facility{}
 		}
+		areas, issueLocations, issueCounts := ProcessData(filteredHouses, facilities)
 		c.JSON(http.StatusOK, gin.H{
 			"areas":           areas,
 			"issue_locations": issueLocations,
@@ -45,12 +45,12 @@ func GetAreas(c *gin.Context) {
 		return
 	}
 
-	areas, issueLocations, issueCounts := ProcessData(houses)
 	facilities, facilityErr := GetFacilities("")
 	if facilityErr != nil {
 		log.Println("ERROR GetFacilities:", facilityErr)
 		facilities = []Facility{}
 	}
+	areas, issueLocations, issueCounts := ProcessData(houses, facilities)
 	c.JSON(http.StatusOK, gin.H{
 		"areas":           areas,
 		"issue_locations": issueLocations,
@@ -84,7 +84,13 @@ func Simulate(c *gin.Context) {
 		return
 	}
 
-	areas, _, _ := ProcessData(houses)
+	facilities, facilityErr := GetFacilities("")
+	if facilityErr != nil {
+		log.Println("ERROR GetFacilities:", facilityErr)
+		facilities = []Facility{}
+	}
+
+	areas, _, _ := ProcessData(houses, facilities)
 
 	// Apply simulation
 	for i := range areas {

@@ -177,6 +177,36 @@ type ToiletAnalysis struct {
 	Clusters           int     `json:"clusters"`
 }
 
+type HospitalProposedFacility struct {
+	ClusterID       int                `json:"cluster_id"`
+	Type            string             `json:"type"`
+	Lat             float64            `json:"lat"`
+	Lng             float64            `json:"lng"`
+	CoveredHouses   []int              `json:"covered_houses"`
+	PeopleImpacted  int                `json:"people_impacted"`
+	ConnectionPaths [][]PathCoordinate `json:"connection_paths,omitempty"`
+}
+
+type HospitalInfraPlan struct {
+	SolutionType          string                     `json:"solution_type"`
+	IndividualMobileUnits int                        `json:"individual_mobile_units"`
+	SubCenters            int                        `json:"sub_centers"`
+	PrimaryCenters        int                        `json:"primary_centers"`
+	ProposedFacilities    []HospitalProposedFacility `json:"proposed_facilities"`
+}
+
+type HospitalAnalysis struct {
+	AffectedHouses     int     `json:"affected_houses"`
+	AffectedPopulation int     `json:"affected_population"`
+	CoveragePercent    float64 `json:"coverage_percent"`
+	GapPercent         float64 `json:"gap_percent"`
+	MobileUnits        int     `json:"mobile_units"`
+	SubCenters         int     `json:"sub_centers"`
+	PrimaryCenters     int     `json:"primary_centers"`
+	Clusters           int     `json:"clusters"`
+	SolutionType       string  `json:"solution_type"`
+}
+
 type ElectrifiedHouse struct {
 	HouseID int     `json:"house_id"`
 	Lat     float64 `json:"lat"`
@@ -205,6 +235,9 @@ type Solution struct {
 	ToiletDetails         []ToiletSolutionDetail     `json:"toilet_details,omitempty"`
 	ToiletAvailableHouses []ElectrifiedHouse         `json:"toilet_available_houses,omitempty"`
 	ToiletAnalysis        *ToiletAnalysis            `json:"toilet_analysis,omitempty"`
+	HospitalPlan          *HospitalInfraPlan         `json:"hospital_plan,omitempty"`
+	HospitalDetails       []HospitalProposedFacility `json:"hospital_details,omitempty"`
+	HospitalAnalysis      *HospitalAnalysis          `json:"hospital_analysis,omitempty"`
 	SuggestedFacility     *SuggestedFacility         `json:"suggested_facility"`
 	Problem               string                     `json:"problem"`
 	SolutionText          string                     `json:"solution"`
