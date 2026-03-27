@@ -212,3 +212,43 @@ func GetWaterSolution(c *gin.Context) {
 
 	c.JSON(http.StatusOK, solution.WaterAnalysis)
 }
+
+func GetToiletSolution(c *gin.Context) {
+	village := c.Query("village")
+	if village == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "Missing village parameter",
+		})
+		return
+	}
+
+	houses, err := FetchHouses()
+	if err != nil {
+		log.Println("ERROR FetchHouses:", err)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "Failed to fetch data",
+		})
+		return
+	}
+
+	var villageHouses []House
+	for _, house := range houses {
+		if strings.Contains(strings.ToLower(house.VillageName), strings.ToLower(village)) {
+			villageHouses = append(villageHouses, house)
+		}
+	}
+
+	facilities, facilityErr := GetFacilities(village)
+	if facilityErr != nil {
+		log.Println("ERROR GetFacilities:", facilityErr)
+		facilities = []Facility{}
+	}
+
+	solution := GenerateSolution("Low Toilet Coverage", villageHouses, facilities, village)
+	if solution.ToiletAnalysis == nil {
+		c.JSON(http.StatusOK, ToiletAnalysis{})
+		return
+	}
+
+	c.JSON(http.StatusOK, solution.ToiletAnalysis)
+}

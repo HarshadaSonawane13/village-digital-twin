@@ -27,6 +27,7 @@ func main() {
 	r.POST("/simulate", Simulate)
 	r.GET("/solution", GetSolution)
 	r.GET("/api/water-solution", GetWaterSolution)
+	r.GET("/api/toilet-solution", GetToiletSolution)
 
 	r.Run(":8080")
 }

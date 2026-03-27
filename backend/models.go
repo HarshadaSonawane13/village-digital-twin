@@ -157,6 +157,26 @@ type WaterAnalysis struct {
 	SolutionType       string  `json:"solution_type"`
 }
 
+type ToiletSolutionDetail struct {
+	ClusterID       int                `json:"cluster_id"`
+	SolutionType    string             `json:"solution_type"`
+	Houses          []int              `json:"houses"`
+	Location        PathCoordinate     `json:"location"`
+	PeopleImpacted  int                `json:"people_impacted"`
+	ConnectionPaths [][]PathCoordinate `json:"connection_paths,omitempty"`
+}
+
+type ToiletAnalysis struct {
+	AffectedHouses     int     `json:"affected_houses"`
+	AffectedPopulation int     `json:"affected_population"`
+	CoveragePercent    float64 `json:"coverage_percent"`
+	GapPercent         float64 `json:"gap_percent"`
+	IndividualToilets  int     `json:"individual_toilets"`
+	SharedToilets      int     `json:"shared_toilets"`
+	CommunityToilets   int     `json:"community_toilets"`
+	Clusters           int     `json:"clusters"`
+}
+
 type ElectrifiedHouse struct {
 	HouseID int     `json:"house_id"`
 	Lat     float64 `json:"lat"`
@@ -173,20 +193,23 @@ type SuggestedFacility struct {
 }
 
 type Solution struct {
-	Issue                string                     `json:"issue"`
-	AffectedHouses       []IssueLocation            `json:"affected_houses"`
-	Connections          []Connection               `json:"connections"`
-	ElectricityDetails   []ElectricitySolutionHouse `json:"electricity_details,omitempty"`
-	ElectrifiedHouses    []ElectrifiedHouse         `json:"electrified_houses,omitempty"`
-	WaterDetails         []WaterSolutionHouse       `json:"water_details,omitempty"`
-	WaterSources         []WaterSource              `json:"water_sources,omitempty"`
-	WaterAvailableHouses []ElectrifiedHouse         `json:"water_available_houses,omitempty"`
-	WaterAnalysis        *WaterAnalysis             `json:"water_analysis,omitempty"`
-	SuggestedFacility    *SuggestedFacility         `json:"suggested_facility"`
-	Problem              string                     `json:"problem"`
-	SolutionText         string                     `json:"solution"`
-	Impact               string                     `json:"impact"`
-	Distance             string                     `json:"distance"`
-	NearestFacilityName  string                     `json:"nearest_facility_name"`
-	Color                string                     `json:"color"`
+	Issue                 string                     `json:"issue"`
+	AffectedHouses        []IssueLocation            `json:"affected_houses"`
+	Connections           []Connection               `json:"connections"`
+	ElectricityDetails    []ElectricitySolutionHouse `json:"electricity_details,omitempty"`
+	ElectrifiedHouses     []ElectrifiedHouse         `json:"electrified_houses,omitempty"`
+	WaterDetails          []WaterSolutionHouse       `json:"water_details,omitempty"`
+	WaterSources          []WaterSource              `json:"water_sources,omitempty"`
+	WaterAvailableHouses  []ElectrifiedHouse         `json:"water_available_houses,omitempty"`
+	WaterAnalysis         *WaterAnalysis             `json:"water_analysis,omitempty"`
+	ToiletDetails         []ToiletSolutionDetail     `json:"toilet_details,omitempty"`
+	ToiletAvailableHouses []ElectrifiedHouse         `json:"toilet_available_houses,omitempty"`
+	ToiletAnalysis        *ToiletAnalysis            `json:"toilet_analysis,omitempty"`
+	SuggestedFacility     *SuggestedFacility         `json:"suggested_facility"`
+	Problem               string                     `json:"problem"`
+	SolutionText          string                     `json:"solution"`
+	Impact                string                     `json:"impact"`
+	Distance              string                     `json:"distance"`
+	NearestFacilityName   string                     `json:"nearest_facility_name"`
+	Color                 string                     `json:"color"`
 }

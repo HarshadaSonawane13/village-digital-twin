@@ -1023,6 +1023,126 @@ func summarizeWaterSolutionType(pipelineExtensionCount, branchCount, handpumpCou
 	return "pipeline_extension"
 }
 
+func classifyToiletSolution(clusterSize int) string {
+	if clusterSize <= 1 {
+		return "Individual Toilet"
+	}
+	if clusterSize <= 3 {
+		return "Shared Toilet"
+	}
+	return "Community Toilet Block"
+}
+
+func generateToiletSolution(solution *Solution, houses []House) *Solution {
+	totalHouses := len(houses)
+	affected := []House{}
+	available := []House{}
+	affectedPopulation := 0
+
+	for _, h := range houses {
+		if h.Toilet == 0 {
+			affected = append(affected, h)
+			affectedPopulation += h.Members
+		} else {
+			available = append(available, h)
+		}
+	}
+
+	for _, h := range affected {
+		solution.AffectedHouses = append(solution.AffectedHouses, IssueLocation{Lat: h.Lat, Lng: h.Lng})
+	}
+
+	solution.ToiletAvailableHouses = []ElectrifiedHouse{}
+	for _, h := range available {
+		solution.ToiletAvailableHouses = append(solution.ToiletAvailableHouses, ElectrifiedHouse{HouseID: h.HouseID, Lat: h.Lat, Lng: h.Lng})
+	}
+
+	if len(affected) == 0 {
+		solution.ToiletDetails = []ToiletSolutionDetail{}
+		solution.ToiletAnalysis = &ToiletAnalysis{}
+		solution.Problem = "No households without toilet access"
+		solution.SolutionText = "No intervention required"
+		solution.Impact = "N/A"
+		return solution
+	}
+
+	clusters, _ := detectWaterClusters(affected, 80, 1)
+	solution.ToiletDetails = []ToiletSolutionDetail{}
+	solution.Connections = []Connection{}
+
+	individualCount := 0
+	sharedCount := 0
+	communityCount := 0
+
+	for _, cluster := range clusters {
+		houseIDs := make([]int, 0, len(cluster.HouseIdx))
+		peopleImpacted := 0
+		connectionPaths := make([][]PathCoordinate, 0, len(cluster.HouseIdx))
+
+		for _, idx := range cluster.HouseIdx {
+			h := affected[idx]
+			houseIDs = append(houseIDs, h.HouseID)
+			peopleImpacted += h.Members
+			connectionPaths = append(connectionPaths, []PathCoordinate{
+				{Lat: cluster.CenterLat, Lng: cluster.CenterLng},
+				{Lat: h.Lat, Lng: h.Lng},
+			})
+			solution.Connections = append(solution.Connections, Connection{
+				HouseLat:     h.Lat,
+				HouseLng:     h.Lng,
+				FacilityLat:  cluster.CenterLat,
+				FacilityLng:  cluster.CenterLng,
+				Distance:     calculateDistanceMeters(h.Lat, h.Lng, cluster.CenterLat, cluster.CenterLng),
+				FacilityName: "Proposed Toilet",
+				Color:        "#d64541",
+			})
+		}
+
+		solutionType := classifyToiletSolution(len(cluster.HouseIdx))
+		switch solutionType {
+		case "Individual Toilet":
+			individualCount += len(cluster.HouseIdx)
+		case "Shared Toilet":
+			sharedCount++
+		default:
+			communityCount++
+		}
+
+		solution.ToiletDetails = append(solution.ToiletDetails, ToiletSolutionDetail{
+			ClusterID:       cluster.ID,
+			SolutionType:    solutionType,
+			Houses:          houseIDs,
+			Location:        PathCoordinate{Lat: cluster.CenterLat, Lng: cluster.CenterLng},
+			PeopleImpacted:  peopleImpacted,
+			ConnectionPaths: connectionPaths,
+		})
+	}
+
+	coveragePercent := 0.0
+	gapPercent := 0.0
+	if totalHouses > 0 {
+		coveragePercent = (float64(len(available)) / float64(totalHouses)) * 100
+		gapPercent = (float64(len(affected)) / float64(totalHouses)) * 100
+	}
+
+	solution.ToiletAnalysis = &ToiletAnalysis{
+		AffectedHouses:     len(affected),
+		AffectedPopulation: affectedPopulation,
+		CoveragePercent:    math.Round(coveragePercent*100) / 100,
+		GapPercent:         math.Round(gapPercent*100) / 100,
+		IndividualToilets:  individualCount,
+		SharedToilets:      sharedCount,
+		CommunityToilets:   communityCount,
+		Clusters:           len(clusters),
+	}
+
+	solution.Problem = fmt.Sprintf("Households without toilet access (%d households)", len(affected))
+	solution.SolutionText = fmt.Sprintf("Construct %d individual toilets, %d shared toilet unit(s), and %d community toilet block(s).", individualCount, sharedCount, communityCount)
+	solution.Impact = fmt.Sprintf("Coverage %.1f%% with %d affected households; proposed interventions target 100%% access.", coveragePercent, len(affected))
+
+	return solution
+}
+
 func generateWaterSolution(solution *Solution, houses []House, facilities []Facility) *Solution {
 	totalHouses := len(houses)
 	affected := []House{}
@@ -1492,13 +1612,7 @@ func GenerateSolution(issue string, houses []House, facilities []Facility, villa
 		return generateWaterSolution(solution, houses, facilities)
 
 	case "Low Toilet Coverage":
-		for _, h := range houses {
-			if h.Toilet == 0 {
-				affectedHouses = append(affectedHouses, h)
-			}
-		}
-		facilityTypes = []string{"sanitation"}
-		problemText = "Households lack adequate toilet facilities"
+		return generateToiletSolution(solution, houses)
 
 	case "No Electricity Access":
 		return generateElectricitySolution(solution, houses)
