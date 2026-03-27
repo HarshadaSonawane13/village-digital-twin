@@ -8,7 +8,8 @@ type House struct {
 	VillageLat float64
 	VillageLng float64
 
-	Members int
+	Members  int
+	Children int
 
 	Water       float64
 	Drainage    float64
@@ -207,6 +208,78 @@ type HospitalAnalysis struct {
 	SolutionType       string  `json:"solution_type"`
 }
 
+type WastewaterSolutionDetail struct {
+	ClusterID       int                `json:"cluster_id"`
+	Type            string             `json:"type"`
+	Lat             float64            `json:"lat"`
+	Lng             float64            `json:"lng"`
+	CoveredHouses   []int              `json:"covered_houses"`
+	PeopleImpacted  int                `json:"people_impacted"`
+	ConnectionPaths [][]PathCoordinate `json:"connection_paths,omitempty"`
+}
+
+type WastewaterInfraPlan struct {
+	SolutionType        string                     `json:"solution_type"`
+	AffectedHousesCount int                        `json:"affected_houses_count"`
+	AffectedPopulation  int                        `json:"affected_population"`
+	CoverageGapPercent  float64                    `json:"coverage_gap_percent"`
+	CoverageBefore      float64                    `json:"coverage_before"`
+	CoverageAfter       float64                    `json:"coverage_after"`
+	Clusters            []WastewaterSolutionDetail `json:"clusters"`
+}
+
+type WastewaterAnalysis struct {
+	AffectedHouses      int     `json:"affected_houses"`
+	AffectedPopulation  int     `json:"affected_population"`
+	CoveragePercent     float64 `json:"coverage_percent"`
+	GapPercent          float64 `json:"gap_percent"`
+	IndividualSoakPits  int     `json:"individual_soak_pits"`
+	SharedSoakPits      int     `json:"shared_soak_pits"`
+	DrainagePipelines   int     `json:"drainage_pipelines"`
+	MiniTreatmentPlants int     `json:"mini_treatment_plants"`
+	Clusters            int     `json:"clusters"`
+	SolutionType        string  `json:"solution_type"`
+}
+
+type AnganwadiClusterLocation struct {
+	ClusterID        int                `json:"cluster_id"`
+	Lat              float64            `json:"lat"`
+	Lng              float64            `json:"lng"`
+	Children         int                `json:"children"`
+	CoveredHouses    []int              `json:"covered_houses"`
+	ProposedFacility bool               `json:"proposed_facility"`
+	ConnectionPaths  [][]PathCoordinate `json:"connection_paths,omitempty"`
+}
+
+type AnganwadiRecommendedSolution struct {
+	TotalNewAnganwadi int                        `json:"total_new_anganwadi"`
+	ChildrenCovered   int                        `json:"children_covered"`
+	ClusterLocations  []AnganwadiClusterLocation `json:"cluster_locations"`
+}
+
+type AnganwadiInfraPlan struct {
+	SolutionType        string                       `json:"solution_type"`
+	AffectedHouses      int                          `json:"affected_houses"`
+	AffectedChildren    int                          `json:"affected_children"`
+	CoverageBefore      float64                      `json:"coverage_before"`
+	CoverageAfter       float64                      `json:"coverage_after"`
+	CoverageGapPercent  float64                      `json:"coverage_gap_percent"`
+	RecommendedSolution AnganwadiRecommendedSolution `json:"recommended_solution"`
+	ExpectedImpact      []string                     `json:"expected_impact"`
+	GeographicInsight   string                       `json:"geographic_insight"`
+}
+
+type AnganwadiAnalysis struct {
+	AffectedHouses   int     `json:"affected_houses"`
+	AffectedChildren int     `json:"affected_children"`
+	CoveragePercent  float64 `json:"coverage_percent"`
+	GapPercent       float64 `json:"gap_percent"`
+	NewAnganwadis    int     `json:"new_anganwadis"`
+	ChildrenCovered  int     `json:"children_covered"`
+	Clusters         int     `json:"clusters"`
+	SolutionType     string  `json:"solution_type"`
+}
+
 type ElectrifiedHouse struct {
 	HouseID int     `json:"house_id"`
 	Lat     float64 `json:"lat"`
@@ -223,26 +296,34 @@ type SuggestedFacility struct {
 }
 
 type Solution struct {
-	Issue                 string                     `json:"issue"`
-	AffectedHouses        []IssueLocation            `json:"affected_houses"`
-	Connections           []Connection               `json:"connections"`
-	ElectricityDetails    []ElectricitySolutionHouse `json:"electricity_details,omitempty"`
-	ElectrifiedHouses     []ElectrifiedHouse         `json:"electrified_houses,omitempty"`
-	WaterDetails          []WaterSolutionHouse       `json:"water_details,omitempty"`
-	WaterSources          []WaterSource              `json:"water_sources,omitempty"`
-	WaterAvailableHouses  []ElectrifiedHouse         `json:"water_available_houses,omitempty"`
-	WaterAnalysis         *WaterAnalysis             `json:"water_analysis,omitempty"`
-	ToiletDetails         []ToiletSolutionDetail     `json:"toilet_details,omitempty"`
-	ToiletAvailableHouses []ElectrifiedHouse         `json:"toilet_available_houses,omitempty"`
-	ToiletAnalysis        *ToiletAnalysis            `json:"toilet_analysis,omitempty"`
-	HospitalPlan          *HospitalInfraPlan         `json:"hospital_plan,omitempty"`
-	HospitalDetails       []HospitalProposedFacility `json:"hospital_details,omitempty"`
-	HospitalAnalysis      *HospitalAnalysis          `json:"hospital_analysis,omitempty"`
-	SuggestedFacility     *SuggestedFacility         `json:"suggested_facility"`
-	Problem               string                     `json:"problem"`
-	SolutionText          string                     `json:"solution"`
-	Impact                string                     `json:"impact"`
-	Distance              string                     `json:"distance"`
-	NearestFacilityName   string                     `json:"nearest_facility_name"`
-	Color                 string                     `json:"color"`
+	Issue                     string                     `json:"issue"`
+	AffectedHouses            []IssueLocation            `json:"affected_houses"`
+	Connections               []Connection               `json:"connections"`
+	ElectricityDetails        []ElectricitySolutionHouse `json:"electricity_details,omitempty"`
+	ElectrifiedHouses         []ElectrifiedHouse         `json:"electrified_houses,omitempty"`
+	WaterDetails              []WaterSolutionHouse       `json:"water_details,omitempty"`
+	WaterSources              []WaterSource              `json:"water_sources,omitempty"`
+	WaterAvailableHouses      []ElectrifiedHouse         `json:"water_available_houses,omitempty"`
+	WaterAnalysis             *WaterAnalysis             `json:"water_analysis,omitempty"`
+	ToiletDetails             []ToiletSolutionDetail     `json:"toilet_details,omitempty"`
+	ToiletAvailableHouses     []ElectrifiedHouse         `json:"toilet_available_houses,omitempty"`
+	ToiletAnalysis            *ToiletAnalysis            `json:"toilet_analysis,omitempty"`
+	HospitalPlan              *HospitalInfraPlan         `json:"hospital_plan,omitempty"`
+	HospitalDetails           []HospitalProposedFacility `json:"hospital_details,omitempty"`
+	HospitalAnalysis          *HospitalAnalysis          `json:"hospital_analysis,omitempty"`
+	AnganwadiPlan             *AnganwadiInfraPlan        `json:"anganwadi_plan,omitempty"`
+	AnganwadiDetails          []AnganwadiClusterLocation `json:"anganwadi_details,omitempty"`
+	AnganwadiAvailableHouses  []ElectrifiedHouse         `json:"anganwadi_available_houses,omitempty"`
+	AnganwadiAnalysis         *AnganwadiAnalysis         `json:"anganwadi_analysis,omitempty"`
+	WastewaterPlan            *WastewaterInfraPlan       `json:"wastewater_plan,omitempty"`
+	WastewaterDetails         []WastewaterSolutionDetail `json:"wastewater_details,omitempty"`
+	WastewaterAvailableHouses []ElectrifiedHouse         `json:"wastewater_available_houses,omitempty"`
+	WastewaterAnalysis        *WastewaterAnalysis        `json:"wastewater_analysis,omitempty"`
+	SuggestedFacility         *SuggestedFacility         `json:"suggested_facility"`
+	Problem                   string                     `json:"problem"`
+	SolutionText              string                     `json:"solution"`
+	Impact                    string                     `json:"impact"`
+	Distance                  string                     `json:"distance"`
+	NearestFacilityName       string                     `json:"nearest_facility_name"`
+	Color                     string                     `json:"color"`
 }

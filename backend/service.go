@@ -47,6 +47,7 @@ func FetchHouses() ([]House, error) {
 		h.lng,
 		COALESCE(h.village_id,0),
 		h.members,
+		COALESCE(h.children,0),
 
 		COALESCE(s.water,0),
 		COALESCE(s.drainage,0),
@@ -97,6 +98,7 @@ func FetchHouses() ([]House, error) {
 			&h.Lng,
 			&h.VillageID,
 			&h.Members,
+			&h.Children,
 
 			&h.Water,
 			&h.Drainage,
@@ -219,8 +221,8 @@ func ProcessData(houses []House, facilities []Facility) ([]Area, map[string][]Is
 			)
 		}
 
-		// Wastewater issue: check only Drainage field
-		if h.Drainage == 0 {
+		// Wastewater issue: poor disposal or hygiene risk indicators
+		if h.Drainage == 0 || h.Soakpit == 0 || h.Cleanliness <= 1 {
 			issueCounts["Poor Wastewater Management"]++
 			issueLocations["Poor Wastewater Management"] = append(
 				issueLocations["Poor Wastewater Management"],
@@ -1168,6 +1170,190 @@ func classifyHospitalFacilityType(clusterSize int) string {
 	return "primary_health_center"
 }
 
+func generateAnganwadiSolution(solution *Solution, houses []House, facilities []Facility) *Solution {
+	totalEligibleHouses := 0
+	coveredBeforeCount := 0
+	affectedChildren := 0
+	affected := []House{}
+	available := []House{}
+
+	anganwadiFacilities := filterAnganwadiFacilities(facilities)
+
+	for _, h := range houses {
+		if h.Children <= 0 {
+			continue
+		}
+
+		totalEligibleHouses++
+
+		distanceMeters, hasNearby := findNearestFacilityDistanceMeters(h, anganwadiFacilities)
+		distanceGap := !hasNearby || distanceMeters > anganwadiCoverageThresholdMeters
+		affectedByRule := h.AnganwadiAvailable == 0 || distanceGap || h.RoadMissing == 1
+
+		if h.AnganwadiAvailable == 1 {
+			coveredBeforeCount++
+		}
+
+		if affectedByRule {
+			affected = append(affected, h)
+			affectedChildren += h.Children
+			solution.AffectedHouses = append(solution.AffectedHouses, IssueLocation{Lat: h.Lat, Lng: h.Lng})
+		} else {
+			available = append(available, h)
+		}
+	}
+
+	solution.AnganwadiAvailableHouses = []ElectrifiedHouse{}
+	for _, h := range available {
+		solution.AnganwadiAvailableHouses = append(solution.AnganwadiAvailableHouses, ElectrifiedHouse{
+			HouseID: h.HouseID,
+			Lat:     h.Lat,
+			Lng:     h.Lng,
+		})
+	}
+
+	if len(affected) == 0 {
+		solution.AnganwadiDetails = []AnganwadiClusterLocation{}
+		solution.AnganwadiPlan = &AnganwadiInfraPlan{
+			SolutionType:       "anganwadi_infra_plan",
+			AffectedHouses:     0,
+			AffectedChildren:   0,
+			CoverageBefore:     100,
+			CoverageAfter:      100,
+			CoverageGapPercent: 0,
+			RecommendedSolution: AnganwadiRecommendedSolution{
+				TotalNewAnganwadi: 0,
+				ChildrenCovered:   0,
+				ClusterLocations:  []AnganwadiClusterLocation{},
+			},
+			ExpectedImpact: []string{
+				"improved_child_support",
+				"better_nutrition_access",
+				"reduced_travel_distance",
+				"improved_early_education_access",
+			},
+			GeographicInsight: "Children households are already covered within existing Anganwadi reach.",
+		}
+		solution.AnganwadiAnalysis = &AnganwadiAnalysis{
+			AffectedHouses:   0,
+			AffectedChildren: 0,
+			CoveragePercent:  100,
+			GapPercent:       0,
+			NewAnganwadis:    0,
+			ChildrenCovered:  0,
+			Clusters:         0,
+			SolutionType:     "anganwadi_infra_plan",
+		}
+		solution.Problem = "No Anganwadi service gaps among households with children"
+		solution.SolutionText = "No new Anganwadi required"
+		solution.Impact = "Current Anganwadi coverage is adequate for 0-6 children."
+		return solution
+	}
+
+	clusters, _ := detectWaterClusters(affected, 400, 1)
+	solution.AnganwadiDetails = []AnganwadiClusterLocation{}
+	solution.Connections = []Connection{}
+
+	totalNewAnganwadi := 0
+	childrenCovered := 0
+
+	for _, cluster := range clusters {
+		clusterChildren := 0
+		coveredHouses := make([]int, 0, len(cluster.HouseIdx))
+		connectionPaths := make([][]PathCoordinate, 0, len(cluster.HouseIdx))
+
+		for _, idx := range cluster.HouseIdx {
+			h := affected[idx]
+			clusterChildren += h.Children
+			coveredHouses = append(coveredHouses, h.HouseID)
+		}
+
+		proposeFacility := clusterChildren >= 10
+		if proposeFacility {
+			totalNewAnganwadi++
+			childrenCovered += clusterChildren
+		}
+
+		if proposeFacility {
+			for _, idx := range cluster.HouseIdx {
+				h := affected[idx]
+				path := []PathCoordinate{{Lat: cluster.CenterLat, Lng: cluster.CenterLng}, {Lat: h.Lat, Lng: h.Lng}}
+				connectionPaths = append(connectionPaths, path)
+
+				solution.Connections = append(solution.Connections, Connection{
+					HouseLat:     h.Lat,
+					HouseLng:     h.Lng,
+					FacilityLat:  cluster.CenterLat,
+					FacilityLng:  cluster.CenterLng,
+					Distance:     calculateDistanceMeters(h.Lat, h.Lng, cluster.CenterLat, cluster.CenterLng),
+					FacilityName: "Proposed Anganwadi",
+					Color:        "#1e88e5",
+				})
+			}
+		}
+
+		solution.AnganwadiDetails = append(solution.AnganwadiDetails, AnganwadiClusterLocation{
+			ClusterID:        cluster.ID,
+			Lat:              cluster.CenterLat,
+			Lng:              cluster.CenterLng,
+			Children:         clusterChildren,
+			CoveredHouses:    coveredHouses,
+			ProposedFacility: proposeFacility,
+			ConnectionPaths:  connectionPaths,
+		})
+	}
+
+	coverageBefore := 0.0
+	coverageGapPercent := 0.0
+	if totalEligibleHouses > 0 {
+		coverageBefore = (float64(coveredBeforeCount) / float64(totalEligibleHouses)) * 100
+		coverageGapPercent = (float64(len(affected)) / float64(totalEligibleHouses)) * 100
+	}
+
+	coverageAfter := 100.0
+	solution.AnganwadiPlan = &AnganwadiInfraPlan{
+		SolutionType:       "anganwadi_infra_plan",
+		AffectedHouses:     len(affected),
+		AffectedChildren:   affectedChildren,
+		CoverageBefore:     math.Round(coverageBefore*100) / 100,
+		CoverageAfter:      coverageAfter,
+		CoverageGapPercent: math.Round(coverageGapPercent*100) / 100,
+		RecommendedSolution: AnganwadiRecommendedSolution{
+			TotalNewAnganwadi: totalNewAnganwadi,
+			ChildrenCovered:   childrenCovered,
+			ClusterLocations:  solution.AnganwadiDetails,
+		},
+		ExpectedImpact: []string{
+			"improved_child_support",
+			"better_nutrition_access",
+			"reduced_travel_distance",
+			"improved_early_education_access",
+		},
+		GeographicInsight: "Clusters of children are located away from existing Anganwadi facilities.",
+	}
+
+	solution.AnganwadiAnalysis = &AnganwadiAnalysis{
+		AffectedHouses:   len(affected),
+		AffectedChildren: affectedChildren,
+		CoveragePercent:  math.Round(coverageBefore*100) / 100,
+		GapPercent:       math.Round(coverageGapPercent*100) / 100,
+		NewAnganwadis:    totalNewAnganwadi,
+		ChildrenCovered:  childrenCovered,
+		Clusters:         len(clusters),
+		SolutionType:     "anganwadi_infra_plan",
+	}
+
+	solution.Problem = fmt.Sprintf("Children households with Anganwadi access gap (%d houses)", len(affected))
+	if totalNewAnganwadi > 0 {
+		solution.SolutionText = fmt.Sprintf("Recommend %d new Anganwadi center(s) to cover %d children across affected clusters.", totalNewAnganwadi, childrenCovered)
+	} else {
+		solution.SolutionText = "No new Anganwadi center required; low-density clusters can be served by outreach and transport support."
+	}
+	solution.Impact = fmt.Sprintf("Anganwadi support expands from %.1f%% to %.1f%% for children-focused households.", coverageBefore, coverageAfter)
+
+	return solution
+}
+
 func generateHospitalSolution(solution *Solution, houses []House, facilities []Facility) *Solution {
 	totalHouses := len(houses)
 	if totalHouses == 0 {
@@ -1357,6 +1543,152 @@ func generateHospitalSolution(solution *Solution, houses []House, facilities []F
 	} else {
 		solution.Impact = fmt.Sprintf("Coverage %.1f%% with %d affected households; proposed healthcare infrastructure targets 100%% access within 5 km.", coveragePercent, len(affected))
 	}
+
+	return solution
+}
+
+func classifyWastewaterSolutionType(clusterSize int) string {
+	if clusterSize <= 1 {
+		return "individual_soak_pit"
+	}
+	if clusterSize <= 5 {
+		return "shared_soak_pit"
+	}
+	if clusterSize <= 15 {
+		return "drainage_pipeline"
+	}
+	return "mini_treatment_plant"
+}
+
+func generateWastewaterSolution(solution *Solution, houses []House) *Solution {
+	totalHouses := len(houses)
+	affected := []House{}
+	available := []House{}
+	affectedPopulation := 0
+
+	for _, h := range houses {
+		if h.Drainage == 0 || h.Soakpit == 0 || h.Cleanliness <= 1 {
+			affected = append(affected, h)
+			affectedPopulation += h.Members
+			solution.AffectedHouses = append(solution.AffectedHouses, IssueLocation{Lat: h.Lat, Lng: h.Lng})
+		} else {
+			available = append(available, h)
+		}
+	}
+
+	solution.WastewaterAvailableHouses = []ElectrifiedHouse{}
+	for _, h := range available {
+		solution.WastewaterAvailableHouses = append(solution.WastewaterAvailableHouses, ElectrifiedHouse{HouseID: h.HouseID, Lat: h.Lat, Lng: h.Lng})
+	}
+
+	if len(affected) == 0 {
+		solution.WastewaterDetails = []WastewaterSolutionDetail{}
+		solution.WastewaterPlan = &WastewaterInfraPlan{
+			SolutionType:        "wastewater_infra_plan",
+			AffectedHousesCount: 0,
+			AffectedPopulation:  0,
+			CoverageGapPercent:  0,
+			CoverageBefore:      100,
+			CoverageAfter:       100,
+			Clusters:            []WastewaterSolutionDetail{},
+		}
+		solution.WastewaterAnalysis = &WastewaterAnalysis{}
+		solution.Problem = "No households with wastewater management gaps"
+		solution.SolutionText = "No intervention required"
+		solution.Impact = "N/A"
+		return solution
+	}
+
+	clusters, _ := detectWaterClusters(affected, 100, 1)
+	solution.WastewaterDetails = []WastewaterSolutionDetail{}
+	solution.Connections = []Connection{}
+
+	individualSoakPits := 0
+	sharedSoakPits := 0
+	drainagePipelines := 0
+	miniTreatmentPlants := 0
+
+	for _, cluster := range clusters {
+		coveredHouses := make([]int, 0, len(cluster.HouseIdx))
+		peopleImpacted := 0
+		connectionPaths := make([][]PathCoordinate, 0, len(cluster.HouseIdx))
+
+		solutionType := classifyWastewaterSolutionType(len(cluster.HouseIdx))
+		switch solutionType {
+		case "individual_soak_pit":
+			individualSoakPits += len(cluster.HouseIdx)
+		case "shared_soak_pit":
+			sharedSoakPits++
+		case "drainage_pipeline":
+			drainagePipelines++
+		default:
+			miniTreatmentPlants++
+		}
+
+		for _, idx := range cluster.HouseIdx {
+			h := affected[idx]
+			coveredHouses = append(coveredHouses, h.HouseID)
+			peopleImpacted += h.Members
+
+			if solutionType == "shared_soak_pit" || solutionType == "drainage_pipeline" || solutionType == "mini_treatment_plant" {
+				path := []PathCoordinate{{Lat: cluster.CenterLat, Lng: cluster.CenterLng}, {Lat: h.Lat, Lng: h.Lng}}
+				connectionPaths = append(connectionPaths, path)
+				solution.Connections = append(solution.Connections, Connection{
+					HouseLat:     h.Lat,
+					HouseLng:     h.Lng,
+					FacilityLat:  cluster.CenterLat,
+					FacilityLng:  cluster.CenterLng,
+					Distance:     calculateDistanceMeters(h.Lat, h.Lng, cluster.CenterLat, cluster.CenterLng),
+					FacilityName: "Proposed Wastewater Facility",
+					Color:        "#1e88e5",
+				})
+			}
+		}
+
+		solution.WastewaterDetails = append(solution.WastewaterDetails, WastewaterSolutionDetail{
+			ClusterID:       cluster.ID,
+			Type:            solutionType,
+			Lat:             cluster.CenterLat,
+			Lng:             cluster.CenterLng,
+			CoveredHouses:   coveredHouses,
+			PeopleImpacted:  peopleImpacted,
+			ConnectionPaths: connectionPaths,
+		})
+	}
+
+	coverageBefore := 0.0
+	coverageGapPercent := 0.0
+	if totalHouses > 0 {
+		coverageBefore = (float64(len(available)) / float64(totalHouses)) * 100
+		coverageGapPercent = (float64(len(affected)) / float64(totalHouses)) * 100
+	}
+
+	solution.WastewaterPlan = &WastewaterInfraPlan{
+		SolutionType:        "wastewater_infra_plan",
+		AffectedHousesCount: len(affected),
+		AffectedPopulation:  affectedPopulation,
+		CoverageGapPercent:  math.Round(coverageGapPercent*100) / 100,
+		CoverageBefore:      math.Round(coverageBefore*100) / 100,
+		CoverageAfter:       100,
+		Clusters:            solution.WastewaterDetails,
+	}
+
+	solution.WastewaterAnalysis = &WastewaterAnalysis{
+		AffectedHouses:      len(affected),
+		AffectedPopulation:  affectedPopulation,
+		CoveragePercent:     math.Round(coverageBefore*100) / 100,
+		GapPercent:          math.Round(coverageGapPercent*100) / 100,
+		IndividualSoakPits:  individualSoakPits,
+		SharedSoakPits:      sharedSoakPits,
+		DrainagePipelines:   drainagePipelines,
+		MiniTreatmentPlants: miniTreatmentPlants,
+		Clusters:            len(clusters),
+		SolutionType:        "wastewater_infra_plan",
+	}
+
+	solution.Problem = fmt.Sprintf("Households with poor wastewater disposal (%d households)", len(affected))
+	solution.SolutionText = fmt.Sprintf("Construct %d individual soak pit(s), %d shared soak pit unit(s), %d drainage pipeline cluster(s), and %d mini treatment plant(s).", individualSoakPits, sharedSoakPits, drainagePipelines, miniTreatmentPlants)
+	solution.Impact = fmt.Sprintf("Wastewater coverage improves %.1f%% to 100%% for %d affected households.", coverageBefore, len(affected))
 
 	return solution
 }
@@ -1763,6 +2095,7 @@ func findNearestFacility(house House, facilities []Facility) *Facility {
 
 const schoolCoverageThresholdMeters = 2000.0
 const hospitalCoverageThresholdMeters = 5000.0
+const anganwadiCoverageThresholdMeters = 1000.0
 
 func findNearestFacilityDistanceMeters(house House, facilities []Facility) (float64, bool) {
 	if len(facilities) == 0 {
@@ -1793,6 +2126,19 @@ func hasFacilityGapByDistance(house House, facilities []Facility, thresholdMeter
 	return distanceMeters > thresholdMeters
 }
 
+func filterAnganwadiFacilities(facilities []Facility) []Facility {
+	filtered := make([]Facility, 0, len(facilities))
+	for _, f := range facilities {
+		if strings.ToLower(strings.TrimSpace(f.Type)) != "school" {
+			continue
+		}
+		if strings.Contains(strings.ToLower(f.Name), "anganwadi") {
+			filtered = append(filtered, f)
+		}
+	}
+	return filtered
+}
+
 // Helper: Get coverage radius for facility type (in degrees)
 func getCoverageRadius(facilityType string) float64 {
 	radiusMap := map[string]float64{
@@ -1819,6 +2165,7 @@ func getIssueColor(issue string) string {
 		"No Electricity Access":       "#ffc107", // amber
 		"Poor Road Connectivity":      "#8b6f47", // brown
 		"Poor Wastewater Management":  "#795548", // dark brown
+		"Anganwadi Gap":               "#ff7043", // deep orange
 		"School Gap":                  "#4caf50", // green
 		"Hospital Access Gap":         "#f44336", // red
 	}
@@ -1877,13 +2224,10 @@ func GenerateSolution(issue string, houses []House, facilities []Facility, villa
 		problemText = "Households lack adequate road access"
 
 	case "Poor Wastewater Management":
-		for _, h := range houses {
-			if h.Soakpit == 0 {
-				affectedHouses = append(affectedHouses, h)
-			}
-		}
-		facilityTypes = []string{"drainage"}
-		problemText = "Households lack proper wastewater management"
+		return generateWastewaterSolution(solution, houses)
+
+	case "Anganwadi Gap":
+		return generateAnganwadiSolution(solution, houses, facilities)
 
 	case "School Gap":
 		schoolFacilities := filterFacilitiesByType(facilities, []string{"school"})
