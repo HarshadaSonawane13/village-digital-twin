@@ -1050,10 +1050,11 @@ func generateWaterSolution(solution *Solution, houses []House, facilities []Faci
 	waterSources := []WaterSource{}
 	tankSources := []WaterSource{}
 	for _, f := range facilities {
-		if !isWaterSourceType(f.Type) {
+		sourceType := strings.ToLower(strings.TrimSpace(f.Type))
+		if sourceType != "water_tank" {
 			continue
 		}
-		sourceType := strings.ToLower(strings.TrimSpace(f.Type))
+
 		source := WaterSource{
 			Name: f.Name,
 			Type: sourceType,
@@ -1061,52 +1062,66 @@ func generateWaterSolution(solution *Solution, houses []House, facilities []Faci
 			Lng:  f.Lng,
 		}
 		waterSources = append(waterSources, source)
-		if sourceType == "water_tank" {
-			tankSources = append(tankSources, source)
+		tankSources = append(tankSources, source)
+	}
+
+	clustersDetected := 0
+
+	if len(tankSources) == 0 && len(affected) > 0 {
+		sumLat := 0.0
+		sumLng := 0.0
+		for _, h := range affected {
+			sumLat += h.Lat
+			sumLng += h.Lng
 		}
+		fallbackTank := WaterSource{
+			Name:       "Proposed Water Tank",
+			Type:       "water_tank",
+			Lat:        sumLat / float64(len(affected)),
+			Lng:        sumLng / float64(len(affected)),
+			IsProposed: true,
+		}
+		waterSources = append(waterSources, fallbackTank)
+		tankSources = append(tankSources, fallbackTank)
 	}
 
-	clusters, clusterByHouseIdx := detectWaterClusters(affected, 80, 2)
-	junctionNodes := buildJunctionNodes(affected, tankSources, 70)
-
-	clusterByID := map[int]waterCluster{}
-	for _, cluster := range clusters {
-		clusterByID[cluster.ID] = cluster
+	type pipelineNode struct {
+		Coord PathCoordinate
+		Name  string
+		Type  string
 	}
 
-	clusterTrunkPathByID := map[int][]PathCoordinate{}
-	clusterTankByID := map[int]*WaterSource{}
-	clusterUsesHandpump := map[int]bool{}
-	clusterCenterSourceByID := map[int]WaterSource{}
-	clusterTrunkCounted := map[int]bool{}
+	pipelineNodes := make([]pipelineNode, 0, len(tankSources)+len(available)+len(affected))
+	for _, tank := range tankSources {
+		pipelineNodes = append(pipelineNodes, pipelineNode{
+			Coord: PathCoordinate{Lat: tank.Lat, Lng: tank.Lng},
+			Name:  tank.Name,
+			Type:  "water_tank",
+		})
+	}
 
-	for _, cluster := range clusters {
-		nearestTank, tankDistance := findNearestTank(cluster.CenterLat, cluster.CenterLng, tankSources)
-		if nearestTank == nil || tankDistance > 300 {
-			clusterHandpump := WaterSource{
-				Name:       fmt.Sprintf("Cluster Handpump %d", cluster.ID),
-				Type:       "handpump",
-				Lat:        cluster.CenterLat,
-				Lng:        cluster.CenterLng,
-				IsProposed: true,
+	for _, h := range available {
+		pipelineNodes = append(pipelineNodes, pipelineNode{
+			Coord: PathCoordinate{Lat: h.Lat, Lng: h.Lng},
+			Name:  fmt.Sprintf("Water House %d", h.HouseID),
+			Type:  "water_house",
+		})
+	}
+
+	findNearestPipelineNode := func(h House) (pipelineNode, float64, bool) {
+		bestDistance := math.MaxFloat64
+		bestNode := pipelineNode{}
+		for _, node := range pipelineNodes {
+			d := calculateDistanceMeters(h.Lat, h.Lng, node.Coord.Lat, node.Coord.Lng)
+			if d < bestDistance {
+				bestDistance = d
+				bestNode = node
 			}
-			waterSources = append(waterSources, clusterHandpump)
-			clusterCenterSourceByID[cluster.ID] = clusterHandpump
-			clusterUsesHandpump[cluster.ID] = true
-			continue
 		}
-
-		clusterTankByID[cluster.ID] = nearestTank
-		clusterCenter := PathCoordinate{Lat: cluster.CenterLat, Lng: cluster.CenterLng}
-		trunk := buildSegmentRoute(
-			PathCoordinate{Lat: nearestTank.Lat, Lng: nearestTank.Lng},
-			clusterCenter,
-			junctionNodes,
-			affected,
-			-1,
-			true,
-		)
-		clusterTrunkPathByID[cluster.ID] = trunk
+		if bestDistance == math.MaxFloat64 {
+			return pipelineNode{}, 0, false
+		}
+		return bestNode, bestDistance, true
 	}
 
 	solution.WaterDetails = []WaterSolutionHouse{}
@@ -1114,160 +1129,140 @@ func generateWaterSolution(solution *Solution, houses []House, facilities []Faci
 	pipelineExtensionCount := 0
 	branchCount := 0
 	handpumpCount := 0
+	connected := map[int]bool{}
 
-	for idx, h := range affected {
-		detail := WaterSolutionHouse{
-			HouseID:       h.HouseID,
-			AffectedHouse: PathCoordinate{Lat: h.Lat, Lng: h.Lng},
-		}
+	remaining := map[int]House{}
+	for _, h := range affected {
+		remaining[h.HouseID] = h
+	}
 
-		clusterID, inCluster := clusterByHouseIdx[idx]
-		if inCluster {
-			detail.ClusterID = clusterID
-			cluster := clusterByID[clusterID]
-			clusterCenter := PathCoordinate{Lat: cluster.CenterLat, Lng: cluster.CenterLng}
+	for len(remaining) > 0 {
+		bestHouseID := -1
+		bestHouse := House{}
+		bestNode := pipelineNode{}
+		bestDistance := math.MaxFloat64
 
-			if clusterUsesHandpump[clusterID] {
-				handpump := clusterCenterSourceByID[clusterID]
-				detail.NearestSource = &handpump
-				detail.SolutionType = "new_handpump"
-				detail.RequiresHandpump = true
-				branchPath, housePath := splitBranchAndHousePath(clusterCenter, PathCoordinate{Lat: h.Lat, Lng: h.Lng}, junctionNodes, affected, h.HouseID)
-				detail.MainPipelinePath = []PathCoordinate{{Lat: handpump.Lat, Lng: handpump.Lng}, clusterCenter}
-				detail.BranchPath = branchPath
-				detail.HousePath = housePath
-				detail.ConnectionPath = combinePaths(detail.MainPipelinePath, combinePaths(branchPath, housePath))
-				detail.DistanceMeters = pathLengthMeters(detail.ConnectionPath)
-				handpumpCount++
-
-				solution.Connections = append(solution.Connections, Connection{
-					HouseLat:     h.Lat,
-					HouseLng:     h.Lng,
-					FacilityLat:  handpump.Lat,
-					FacilityLng:  handpump.Lng,
-					Distance:     detail.DistanceMeters,
-					FacilityName: handpump.Name,
-					Color:        "#00bcd4",
-				})
-
-				solution.WaterDetails = append(solution.WaterDetails, detail)
+		for houseID, h := range remaining {
+			node, d, ok := findNearestPipelineNode(h)
+			if !ok {
 				continue
 			}
-
-			clusterTank := clusterTankByID[clusterID]
-			branchPath, housePath := splitBranchAndHousePath(clusterCenter, PathCoordinate{Lat: h.Lat, Lng: h.Lng}, junctionNodes, affected, h.HouseID)
-			fullPath := combinePaths(clusterTrunkPathByID[clusterID], combinePaths(branchPath, housePath))
-
-			detail.NearestSource = clusterTank
-			detail.DistanceMeters = pathLengthMeters(fullPath)
-			detail.SolutionType = "shared branch pipeline"
-			detail.MainPipelinePath = clusterTrunkPathByID[clusterID]
-			detail.BranchPath = branchPath
-			detail.HousePath = housePath
-			detail.ConnectionPath = fullPath
-
-			if !clusterTrunkCounted[clusterID] {
-				pipelineLength += pathLengthMeters(clusterTrunkPathByID[clusterID])
-				clusterTrunkCounted[clusterID] = true
+			if d < bestDistance {
+				bestDistance = d
+				bestNode = node
+				bestHouse = h
+				bestHouseID = houseID
 			}
-			pipelineLength += pathLengthMeters(branchPath)
-			pipelineLength += pathLengthMeters(housePath)
-			branchCount++
-
-			solution.Connections = append(solution.Connections, Connection{
-				HouseLat:     h.Lat,
-				HouseLng:     h.Lng,
-				FacilityLat:  clusterTank.Lat,
-				FacilityLng:  clusterTank.Lng,
-				Distance:     detail.DistanceMeters,
-				FacilityName: clusterTank.Name,
-				Color:        "#00bcd4",
-			})
-
-			solution.WaterDetails = append(solution.WaterDetails, detail)
-			continue
 		}
 
-		nearestTank, minDistance := findNearestTank(h.Lat, h.Lng, tankSources)
-		if nearestTank == nil {
-			newSource := WaterSource{
-				Name:       fmt.Sprintf("House Handpump %d", h.HouseID),
-				Type:       "handpump",
-				Lat:        h.Lat,
-				Lng:        h.Lng,
-				IsProposed: true,
-			}
-			waterSources = append(waterSources, newSource)
-			detail.NearestSource = &newSource
-			detail.DistanceMeters = 0
-			detail.SolutionType = "install handpump"
-			detail.RequiresHandpump = true
-			handpumpCount++
-			solution.WaterDetails = append(solution.WaterDetails, detail)
-			continue
+		if bestHouseID == -1 {
+			break
 		}
 
-		detail.NearestSource = nearestTank
-		start := PathCoordinate{Lat: nearestTank.Lat, Lng: nearestTank.Lng}
-		target := PathCoordinate{Lat: h.Lat, Lng: h.Lng}
+		start := bestNode.Coord
+		target := PathCoordinate{Lat: bestHouse.Lat, Lng: bestHouse.Lng}
+		path := []PathCoordinate{start, target}
 
-		trunk := buildSegmentRoute(start, PathCoordinate{Lat: (start.Lat + target.Lat) / 2, Lng: (start.Lng + target.Lng) / 2}, junctionNodes, affected, h.HouseID, true)
-		trunkEnd := target
-		if len(trunk) > 0 {
-			trunkEnd = trunk[len(trunk)-1]
+		src := WaterSource{
+			Name: bestNode.Name,
+			Type: bestNode.Type,
+			Lat:  bestNode.Coord.Lat,
+			Lng:  bestNode.Coord.Lng,
 		}
-		branchPath := buildSegmentRoute(trunkEnd, PathCoordinate{Lat: trunkEnd.Lat + (target.Lat-trunkEnd.Lat)*0.75, Lng: trunkEnd.Lng + (target.Lng-trunkEnd.Lng)*0.75}, junctionNodes, affected, h.HouseID, true)
-		branchEnd := target
-		if len(branchPath) > 0 {
-			branchEnd = branchPath[len(branchPath)-1]
+		detail := WaterSolutionHouse{
+			HouseID:          bestHouse.HouseID,
+			AffectedHouse:    target,
+			NearestSource:    &src,
+			DistanceMeters:   pathLengthMeters(path),
+			SolutionType:     "pipeline extension",
+			ConnectionPath:   path,
+			MainPipelinePath: path,
+			BranchPath:       nil,
+			HousePath:        nil,
+			ClusterID:        0,
+			RequiresHandpump: false,
 		}
-		housePath := buildSegmentRoute(branchEnd, target, junctionNodes, affected, h.HouseID, false)
 
-		detail.MainPipelinePath = trunk
-		detail.BranchPath = branchPath
-		detail.HousePath = housePath
-		detail.ConnectionPath = combinePaths(trunk, combinePaths(branchPath, housePath))
-		detail.DistanceMeters = pathLengthMeters(detail.ConnectionPath)
-
-		if minDistance < 120 {
-			detail.SolutionType = "pipeline extension"
-			pipelineLength += pathLengthMeters(detail.ConnectionPath)
-			pipelineExtensionCount++
-		} else if minDistance <= 300 {
-			detail.SolutionType = "branch pipeline"
-			pipelineLength += pathLengthMeters(detail.ConnectionPath)
-			branchCount++
-		} else {
-			newSource := WaterSource{
-				Name:       fmt.Sprintf("House Handpump %d", h.HouseID),
-				Type:       "handpump",
-				Lat:        h.Lat,
-				Lng:        h.Lng,
-				IsProposed: true,
-			}
-			waterSources = append(waterSources, newSource)
-			detail.NearestSource = &newSource
-			detail.DistanceMeters = 0
-			detail.SolutionType = "new_handpump"
-			detail.RequiresHandpump = true
-			detail.MainPipelinePath = nil
-			detail.BranchPath = nil
-			detail.HousePath = nil
-			detail.ConnectionPath = nil
-			handpumpCount++
-		}
+		pipelineLength += detail.DistanceMeters
+		pipelineExtensionCount++
 
 		solution.Connections = append(solution.Connections, Connection{
-			HouseLat:     h.Lat,
-			HouseLng:     h.Lng,
-			FacilityLat:  detail.NearestSource.Lat,
-			FacilityLng:  detail.NearestSource.Lng,
+			HouseLat:     bestHouse.Lat,
+			HouseLng:     bestHouse.Lng,
+			FacilityLat:  src.Lat,
+			FacilityLng:  src.Lng,
 			Distance:     detail.DistanceMeters,
-			FacilityName: detail.NearestSource.Name,
+			FacilityName: src.Name,
 			Color:        "#00bcd4",
 		})
 
 		solution.WaterDetails = append(solution.WaterDetails, detail)
+		connected[bestHouse.HouseID] = true
+		delete(remaining, bestHouseID)
+
+		pipelineNodes = append(pipelineNodes, pipelineNode{
+			Coord: target,
+			Name:  fmt.Sprintf("Connected House %d", bestHouse.HouseID),
+			Type:  "connected_house",
+		})
+	}
+
+	if len(solution.WaterDetails) < len(affected) {
+		for _, h := range affected {
+			if connected[h.HouseID] {
+				continue
+			}
+
+			node, _, ok := findNearestPipelineNode(h)
+			if !ok {
+				continue
+			}
+
+			start := node.Coord
+			target := PathCoordinate{Lat: h.Lat, Lng: h.Lng}
+			path := []PathCoordinate{start, target}
+
+			sourceNode := WaterSource{
+				Name: node.Name,
+				Type: node.Type,
+				Lat:  node.Coord.Lat,
+				Lng:  node.Coord.Lng,
+			}
+			detail := WaterSolutionHouse{
+				HouseID:          h.HouseID,
+				AffectedHouse:    target,
+				NearestSource:    &sourceNode,
+				DistanceMeters:   pathLengthMeters(path),
+				SolutionType:     "pipeline extension",
+				ConnectionPath:   path,
+				MainPipelinePath: path,
+				BranchPath:       nil,
+				HousePath:        nil,
+				ClusterID:        0,
+				RequiresHandpump: false,
+			}
+
+			pipelineLength += detail.DistanceMeters
+			pipelineExtensionCount++
+
+			solution.Connections = append(solution.Connections, Connection{
+				HouseLat:     h.Lat,
+				HouseLng:     h.Lng,
+				FacilityLat:  sourceNode.Lat,
+				FacilityLng:  sourceNode.Lng,
+				Distance:     detail.DistanceMeters,
+				FacilityName: sourceNode.Name,
+				Color:        "#00bcd4",
+			})
+
+			solution.WaterDetails = append(solution.WaterDetails, detail)
+			connected[h.HouseID] = true
+			pipelineNodes = append(pipelineNodes, pipelineNode{
+				Coord: target,
+				Name:  fmt.Sprintf("Connected House %d", h.HouseID),
+				Type:  "connected_house",
+			})
+		}
 	}
 
 	coveragePercent := 0.0
@@ -1294,12 +1289,12 @@ func generateWaterSolution(solution *Solution, houses []House, facilities []Faci
 		GapPercent:         math.Round(gapPercent*100) / 100,
 		PipelineLength:     math.Round(pipelineLength*100) / 100,
 		HandpumpRequired:   handpumpRequired,
-		ClustersDetected:   len(clusters),
+		ClustersDetected:   clustersDetected,
 		SolutionType:       solutionType,
 	}
 
 	solution.Problem = fmt.Sprintf("Households without drinking water coverage (%d households)", len(affected))
-	solution.SolutionText = fmt.Sprintf("Pipeline extension for nearby houses, branch lines for medium distance homes, and %d handpump recommendation(s) for far or clustered households.", handpumpRequired)
+	solution.SolutionText = "Incremental nearest-node pipeline expansion connects each affected house to the existing water network."
 	solution.Impact = fmt.Sprintf("Coverage %.1f%% with %d affected households; proposed improvements target 100%% access.", coveragePercent, len(affected))
 
 	return solution

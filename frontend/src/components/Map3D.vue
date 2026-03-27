@@ -307,6 +307,58 @@ function sanitizeLatLngObjects(points) {
     .filter((point) => Number.isFinite(point.lat) && Number.isFinite(point.lng));
 }
 
+function normalizePoint(point) {
+  const lat = Number(point?.lat);
+  const lng = Number(point?.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    return null;
+  }
+  return { lat, lng };
+}
+
+function normalizePoints(points) {
+  const safePoints = sanitizeLatLngObjects(points);
+  const normalized = [];
+  safePoints.forEach((point) => {
+    const p = normalizePoint(point);
+    if (p) {
+      normalized.push(p);
+    }
+  });
+  return normalized;
+}
+
+function isPointNearAny(point, refs, toleranceMeters = 5) {
+  const p = normalizePoint(point);
+  if (!p) {
+    return false;
+  }
+
+  const safeRefs = normalizePoints(refs);
+  if (!safeRefs.length) {
+    return false;
+  }
+
+  const lat1 = Number(p.lat);
+  const lng1 = Number(p.lng);
+  const toRad = (deg) => deg * (Math.PI / 180);
+
+  return safeRefs.some((ref) => {
+    const lat2 = Number(ref.lat);
+    const lng2 = Number(ref.lng);
+    const dLat = toRad(lat2 - lat1);
+    const dLng = toRad(lng2 - lng1);
+    const rLat1 = toRad(lat1);
+    const rLat2 = toRad(lat2);
+    const earthRadiusMeters = 6371000;
+    const haversine =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.sin(dLng / 2) * Math.sin(dLng / 2) * Math.cos(rLat1) * Math.cos(rLat2);
+    const c = 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine));
+    return earthRadiusMeters * c < toleranceMeters;
+  });
+}
+
 function flattenLatLngNodes(input, output = []) {
   if (Array.isArray(input)) {
     input.forEach((item) => flattenLatLngNodes(item, output));
@@ -2181,8 +2233,9 @@ function renderWaterSolution3D(solution) {
 
   const waterDetails = sanitizeWaterDetails(solution.water_details);
   const waterSources = sanitizeWaterSources(solution.water_sources);
-  const availableWaterHouses = sanitizeLatLngObjects(solution.water_available_houses);
-  const affectedWaterHouses = sanitizeLatLngObjects(solution.affected_houses);
+  const availableWaterHouses = normalizePoints(solution.water_available_houses);
+  const affectedWaterHouses = normalizePoints(solution.affected_houses);
+  const allWaterHouses = normalizePoints([...availableWaterHouses, ...affectedWaterHouses]);
 
   // Skip default/available markers for houses already marked as affected to avoid duplicates.
   const affectedHouseKeys = new Set(
@@ -2243,6 +2296,10 @@ function renderWaterSolution3D(solution) {
   });
 
   waterSources.forEach((source, index) => {
+    if (isPointNearAny(source, allWaterHouses, 5)) {
+      return;
+    }
+
     const sourceColor = source.type === "water_tank"
       ? Cesium.Color.fromCssColorString("#0b3d91")
       : Cesium.Color.fromCssColorString("#1f77ff");
@@ -2263,10 +2320,10 @@ function renderWaterSolution3D(solution) {
   });
 
   waterDetails.forEach((detail, index) => {
-    const mainPath = sanitizeLatLngObjects(detail.main_pipeline_path);
-    const branchPath = sanitizeLatLngObjects(detail.branch_path);
-    const housePath = sanitizeLatLngObjects(detail.house_path);
-    const fallbackPath = sanitizeLatLngObjects(detail.connection_path);
+    const mainPath = normalizePoints(detail.main_pipeline_path);
+    const branchPath = normalizePoints(detail.branch_path);
+    const housePath = normalizePoints(detail.house_path);
+    const fallbackPath = normalizePoints(detail.connection_path);
 
     const segments = [];
     if (mainPath.length >= 2) segments.push({ path: mainPath, width: 4, key: "main" });
@@ -2277,39 +2334,39 @@ function renderWaterSolution3D(solution) {
     }
 
     segments.forEach((segment, segIndex) => {
-      const pathFlat = toFlatDegrees(segment.path);
-      if (pathFlat.length < 4) {
+      const positions = [];
+      let previous = null;
+      segment.path.forEach((point) => {
+        const lat = Number(point?.lat);
+        const lng = Number(point?.lng);
+        if (Number.isFinite(lat) && Number.isFinite(lng)) {
+          if (!previous || Math.abs(previous.lat - lat) > 1e-10 || Math.abs(previous.lng - lng) > 1e-10) {
+            positions.push(Cesium.Cartesian3.fromDegrees(lng, lat, 0));
+            previous = { lat, lng };
+          }
+        }
+      });
+
+      if (positions.length < 2) {
         return;
       }
 
-      const lineEntity = cesiumViewer.entities.add({
-        name: "water-pipeline-line",
-        id: `water-line-${index}-${segment.key}-${segIndex}`,
-        polyline: {
-          positions: Cesium.Cartesian3.fromDegreesArray(pathFlat),
-          width: segment.width,
-          material: Cesium.Color.CYAN,
-          arcType: Cesium.ArcType.NONE,
-          clampToGround: false
-        }
-      });
-      cesiumSolutionLayer.push(lineEntity.id);
-    });
-
-    const internalPoints = fallbackPath.slice(1, -1);
-    internalPoints.forEach((point, pointIndex) => {
-      const markerSize = detail.cluster_id > 0 && pointIndex === internalPoints.length - 1 ? 9 : 6;
-      const junctionEntity = cesiumViewer.entities.add({
-        name: "water-junction-point",
-        id: `water-junction-${index}-${pointIndex}`,
-        position: Cesium.Cartesian3.fromDegrees(point.lng, point.lat, 2),
-        point: {
-          pixelSize: markerSize,
-          color: Cesium.Color.fromCssColorString("#66d9ff"),
-          disableDepthTestDistance: Number.POSITIVE_INFINITY
-        }
-      });
-      cesiumSolutionLayer.push(junctionEntity.id);
+      try {
+        const lineEntity = cesiumViewer.entities.add({
+          name: "water-pipeline-line",
+          id: `water-line-${index}-${segment.key}-${segIndex}`,
+          polyline: {
+            positions,
+            width: segment.width,
+            material: Cesium.Color.CYAN,
+            arcType: Cesium.ArcType.NONE,
+            clampToGround: false
+          }
+        });
+        cesiumSolutionLayer.push(lineEntity.id);
+      } catch (lineError) {
+        console.warn("Skipped invalid water pipeline segment:", lineError);
+      }
     });
   });
 }
@@ -2454,9 +2511,10 @@ function renderWaterSolution2D(solution) {
   clearOSMIssueMarkers();
 
   const availableHouses = sanitizeLatLngObjects(solution.water_available_houses);
-  const affectedHouses = sanitizeLatLngObjects(solution.affected_houses);
+  const affectedHouses = normalizePoints(solution.affected_houses);
   const waterDetails = sanitizeWaterDetails(solution.water_details);
   const waterSources = sanitizeWaterSources(solution.water_sources);
+  const allWaterHouses = normalizePoints([...availableHouses, ...affectedHouses]);
 
   // Skip default/available markers for houses already marked as affected to avoid duplicates.
   const affectedHouseKeys = new Set(
@@ -2495,6 +2553,10 @@ function renderWaterSolution2D(solution) {
       return;
     }
 
+    if (isPointNearAny({ lat, lng }, allWaterHouses, 5)) {
+      return;
+    }
+
     if (type === "water_tank") {
       const waterTankIcon = L.icon({
         iconUrl: "/images/water_tank.png",
@@ -2515,10 +2577,10 @@ function renderWaterSolution2D(solution) {
   });
 
   waterDetails.forEach((detail) => {
-    const mainPath = sanitizeLatLngObjects(detail.main_pipeline_path);
-    const branchPath = sanitizeLatLngObjects(detail.branch_path);
-    const housePath = sanitizeLatLngObjects(detail.house_path);
-    const path = sanitizeLatLngObjects(detail.connection_path);
+    const mainPath = normalizePoints(detail.main_pipeline_path);
+    const branchPath = normalizePoints(detail.branch_path);
+    const housePath = normalizePoints(detail.house_path);
+    const path = normalizePoints(detail.connection_path);
 
     const segments = [];
     if (mainPath.length >= 2) segments.push({ path: mainPath, weight: 4 });
@@ -2537,18 +2599,6 @@ function renderWaterSolution2D(solution) {
         color: "cyan",
         weight: segment.weight,
         opacity: 1
-      }).addTo(osmSolutionLayer);
-    });
-
-    const internalPoints = path.slice(1, -1);
-    internalPoints.forEach((point, pointIndex) => {
-      const radius = detail.cluster_id > 0 && pointIndex === internalPoints.length - 1 ? 6 : 4;
-      L.circleMarker([point.lat, point.lng], {
-        radius,
-        color: "blue",
-        fillColor: "blue",
-        fillOpacity: 1,
-        weight: 1
       }).addTo(osmSolutionLayer);
     });
   });
