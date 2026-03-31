@@ -55,6 +55,14 @@ type IssueLocation struct {
 	Lng float64 `json:"lng"`
 }
 
+type IssueSummary struct {
+	IssueName          string  `json:"issue_name"`
+	Households         int     `json:"households"`
+	AffectedPopulation int     `json:"affected_population"`
+	PriorityScore      float64 `json:"priority_score"`
+	PriorityLevel      string  `json:"priority_level"`
+}
+
 type Facility struct {
 	Name string  `json:"name"`
 	Type string  `json:"type"`
@@ -178,6 +186,19 @@ type ToiletAnalysis struct {
 	Clusters           int     `json:"clusters"`
 }
 
+type ToiletRecommendedSolution struct {
+	IndividualToilets int                `json:"individual_toilets_required"`
+	SharedToilets     int                `json:"shared_toilets_required"`
+	CommunityToilets  int                `json:"community_toilets_required"`
+	EstimatedCost     float64            `json:"estimated_cost"`
+	CostBreakdown     map[string]float64 `json:"cost_breakdown"`
+}
+
+type ToiletInfraPlan struct {
+	SolutionType        string                    `json:"solution_type"`
+	RecommendedSolution ToiletRecommendedSolution `json:"recommended_solution"`
+}
+
 type HospitalProposedFacility struct {
 	ClusterID       int                `json:"cluster_id"`
 	Type            string             `json:"type"`
@@ -189,11 +210,19 @@ type HospitalProposedFacility struct {
 }
 
 type HospitalInfraPlan struct {
-	SolutionType          string                     `json:"solution_type"`
-	IndividualMobileUnits int                        `json:"individual_mobile_units"`
-	SubCenters            int                        `json:"sub_centers"`
-	PrimaryCenters        int                        `json:"primary_centers"`
-	ProposedFacilities    []HospitalProposedFacility `json:"proposed_facilities"`
+	SolutionType          string                      `json:"solution_type"`
+	IndividualMobileUnits int                         `json:"individual_mobile_units"`
+	SubCenters            int                         `json:"sub_centers"`
+	PrimaryCenters        int                         `json:"primary_centers"`
+	ProposedFacilities    []HospitalProposedFacility  `json:"proposed_facilities"`
+	RecommendedSolution   HospitalRecommendedSolution `json:"recommended_solution"`
+}
+
+type HospitalRecommendedSolution struct {
+	SubCenters     int                `json:"sub_centers_required"`
+	PrimaryCenters int                `json:"primary_health_centers_required"`
+	EstimatedCost  float64            `json:"estimated_cost"`
+	CostBreakdown  map[string]float64 `json:"cost_breakdown"`
 }
 
 type HospitalAnalysis struct {
@@ -219,13 +248,23 @@ type WastewaterSolutionDetail struct {
 }
 
 type WastewaterInfraPlan struct {
-	SolutionType        string                     `json:"solution_type"`
-	AffectedHousesCount int                        `json:"affected_houses_count"`
-	AffectedPopulation  int                        `json:"affected_population"`
-	CoverageGapPercent  float64                    `json:"coverage_gap_percent"`
-	CoverageBefore      float64                    `json:"coverage_before"`
-	CoverageAfter       float64                    `json:"coverage_after"`
-	Clusters            []WastewaterSolutionDetail `json:"clusters"`
+	SolutionType        string                        `json:"solution_type"`
+	AffectedHousesCount int                           `json:"affected_houses_count"`
+	AffectedPopulation  int                           `json:"affected_population"`
+	CoverageGapPercent  float64                       `json:"coverage_gap_percent"`
+	CoverageBefore      float64                       `json:"coverage_before"`
+	CoverageAfter       float64                       `json:"coverage_after"`
+	RecommendedSolution WastewaterRecommendedSolution `json:"recommended_solution"`
+	Clusters            []WastewaterSolutionDetail    `json:"clusters"`
+}
+
+type WastewaterRecommendedSolution struct {
+	IndividualSoakPits  int                `json:"individual_soak_pits_required"`
+	SharedSoakPits      int                `json:"shared_soak_pits_required"`
+	DrainagePipelines   int                `json:"drainage_pipelines_required"`
+	MiniTreatmentPlants int                `json:"mini_treatment_plants_required"`
+	EstimatedCost       float64            `json:"estimated_cost"`
+	CostBreakdown       map[string]float64 `json:"cost_breakdown"`
 }
 
 type WastewaterAnalysis struct {
@@ -255,6 +294,8 @@ type AnganwadiRecommendedSolution struct {
 	TotalNewAnganwadi int                        `json:"total_new_anganwadi"`
 	ChildrenCovered   int                        `json:"children_covered"`
 	ClusterLocations  []AnganwadiClusterLocation `json:"cluster_locations"`
+	EstimatedCost     float64                    `json:"estimated_cost"`
+	CostBreakdown     map[string]float64         `json:"cost_breakdown,omitempty"`
 }
 
 type AnganwadiInfraPlan struct {
@@ -267,6 +308,17 @@ type AnganwadiInfraPlan struct {
 	RecommendedSolution AnganwadiRecommendedSolution `json:"recommended_solution"`
 	ExpectedImpact      []string                     `json:"expected_impact"`
 	GeographicInsight   string                       `json:"geographic_insight"`
+}
+
+type SchoolRecommendedSolution struct {
+	NewSchoolsRequired int                `json:"new_schools_required"`
+	EstimatedCost      float64            `json:"estimated_cost"`
+	CostBreakdown      map[string]float64 `json:"cost_breakdown"`
+}
+
+type SchoolInfraPlan struct {
+	SolutionType        string                    `json:"solution_type"`
+	RecommendedSolution SchoolRecommendedSolution `json:"recommended_solution"`
 }
 
 type AnganwadiAnalysis struct {
@@ -299,12 +351,16 @@ type Solution struct {
 	Issue                     string                     `json:"issue"`
 	AffectedHouses            []IssueLocation            `json:"affected_houses"`
 	Connections               []Connection               `json:"connections"`
+	RecommendedSolution       map[string]any             `json:"recommended_solution,omitempty"`
+	EstimatedCost             float64                    `json:"estimated_cost"`
+	CostBreakdown             map[string]float64         `json:"cost_breakdown,omitempty"`
 	ElectricityDetails        []ElectricitySolutionHouse `json:"electricity_details,omitempty"`
 	ElectrifiedHouses         []ElectrifiedHouse         `json:"electrified_houses,omitempty"`
 	WaterDetails              []WaterSolutionHouse       `json:"water_details,omitempty"`
 	WaterSources              []WaterSource              `json:"water_sources,omitempty"`
 	WaterAvailableHouses      []ElectrifiedHouse         `json:"water_available_houses,omitempty"`
 	WaterAnalysis             *WaterAnalysis             `json:"water_analysis,omitempty"`
+	ToiletPlan                *ToiletInfraPlan           `json:"toilet_plan,omitempty"`
 	ToiletDetails             []ToiletSolutionDetail     `json:"toilet_details,omitempty"`
 	ToiletAvailableHouses     []ElectrifiedHouse         `json:"toilet_available_houses,omitempty"`
 	ToiletAnalysis            *ToiletAnalysis            `json:"toilet_analysis,omitempty"`
@@ -315,6 +371,7 @@ type Solution struct {
 	AnganwadiDetails          []AnganwadiClusterLocation `json:"anganwadi_details,omitempty"`
 	AnganwadiAvailableHouses  []ElectrifiedHouse         `json:"anganwadi_available_houses,omitempty"`
 	AnganwadiAnalysis         *AnganwadiAnalysis         `json:"anganwadi_analysis,omitempty"`
+	SchoolPlan                *SchoolInfraPlan           `json:"school_plan,omitempty"`
 	WastewaterPlan            *WastewaterInfraPlan       `json:"wastewater_plan,omitempty"`
 	WastewaterDetails         []WastewaterSolutionDetail `json:"wastewater_details,omitempty"`
 	WastewaterAvailableHouses []ElectrifiedHouse         `json:"wastewater_available_houses,omitempty"`

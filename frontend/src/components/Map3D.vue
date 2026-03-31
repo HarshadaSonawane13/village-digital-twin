@@ -73,6 +73,13 @@
       <h2>Village Issues Alerts</h2>
       <p class="panel-subtitle">Click an issue to highlight affected areas.</p>
 
+      <div class="priority-legend">
+        <span class="priority-legend-label">Priority:</span>
+        <span class="priority-badge issue-priority-badge priority-high">HIGH</span>
+        <span class="priority-badge issue-priority-badge priority-medium">MED</span>
+        <span class="priority-badge issue-priority-badge priority-low">LOW</span>
+      </div>
+
       <button
         class="issue-chip clear neutral"
         :class="{ active: !selectedIssue }"
@@ -90,8 +97,15 @@
         :disabled="!isVillageApplied"
         @click="selectIssue(issue.label)"
       >
-        {{ issue.label }}
-        <span>{{ issue.meta }}</span>
+        <div class="issue-row">
+          <span class="issue-name">{{ issue.label }}</span>
+        </div>
+        <div class="issue-meta-row">
+          <span class="issue-count">{{ issue.meta }}</span>
+          <span class="priority-badge issue-priority-badge" :class="getPriorityClass(issue.priority_level)">
+            {{ getPriorityShort(issue.priority_level) }}
+          </span>
+        </div>
       </button>
 
       <p v-if="!isVillageApplied" class="empty">Select filters and click Apply to load village issues.</p>
@@ -190,7 +204,7 @@
               <p class="impact-label">Coverage Gap</p>
               <p class="impact-value">{{ issueAnalysis.gapPercent }}%</p>
             </div>
-            <span class="priority-badge" :class="issueAnalysis.priorityClass">{{ issueAnalysis.priority }}</span>
+            <span class="priority-badge" :class="issueAnalysis.priorityClass">Severity: {{ issueAnalysis.priority }}</span>
           </div>
         </div>
 
@@ -217,6 +231,10 @@
           <p><b>Solution Type:</b> {{ issueAnalysis.solutionType }}</p>
           <p><b>{{ issueAnalysis.metricLabel }}:</b> {{ issueAnalysis.metricValue }}</p>
           <p><b>{{ issueAnalysis.secondaryLabel }}:</b> {{ issueAnalysis.secondaryValue }}</p>
+          <p v-if="getEstimatedCost(currentSolution)">
+            <b>Estimated Cost:</b>
+            ₹ {{ formatCost(getEstimatedCost(currentSolution)) }}
+          </p>
         </div>
 
         <div class="analysis-card">
@@ -249,6 +267,7 @@ const viewerRef = ref(null);
 const allAreas = ref([]);
 const issueLocations = ref({});
 const issueCounts = ref({});
+const issueSummaries = ref([]);
 const facilitiesData = ref([]);
 const isVillageApplied = ref(false);
 const markerHoverHandlerRef = ref(null);
@@ -1195,6 +1214,23 @@ function formatMeters(value) {
   return `${Math.round(meters)} meters`;
 }
 
+function formatCost(value) {
+  if (!value) return "0";
+  return Number(value).toLocaleString("en-IN");
+}
+
+function getEstimatedCost(sol) {
+  return (
+    sol?.recommended_solution?.estimated_cost ||
+    sol?.wastewater_plan?.recommended_solution?.estimated_cost ||
+    sol?.toilet_plan?.recommended_solution?.estimated_cost ||
+    sol?.hospital_plan?.recommended_solution?.estimated_cost ||
+    sol?.anganwadi_plan?.recommended_solution?.estimated_cost ||
+    sol?.school_plan?.recommended_solution?.estimated_cost ||
+    0
+  );
+}
+
 const villageAreas = computed(() => {
   if (!isVillageApplied.value) {
     return [];
@@ -1214,18 +1250,105 @@ const villageAreas = computed(() => {
 });
 
 const issueItems = computed(() => {
-  // 🔥 USE ISSUE COUNTS DIRECTLY FROM API (NOT CALCULATED FROM AREAS)
-  const counts = issueCounts.value || {};
-  
-  return Object.entries(counts)
-    .filter(([, count]) => count > 0)
-    .map(([label, count]) => ({
-      label,
-      count,
-      meta: count === 1 ? "1 household" : `${count} households`
-    }))
-    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  const impactScores = {
+    "Low Drinking Water Coverage": 10,
+    "Low Toilet Coverage": 9,
+    "No Electricity Access": 8,
+    "Poor Wastewater Management": 7,
+    "Hospital Access Gap": 7,
+    "Anganwadi Gap": 5,
+    "Poor Road Connectivity": 4,
+    "Housing Infrastructure Need": 4
+  };
+
+  const importanceCategoryScores = {
+    "Low Drinking Water Coverage": 10,
+    "Low Toilet Coverage": 10,
+    "No Electricity Access": 9,
+    "Poor Wastewater Management": 8,
+    "Hospital Access Gap": 8,
+    "Anganwadi Gap": 6,
+    "Poor Road Connectivity": 5,
+    "Housing Infrastructure Need": 5
+  };
+
+  const summaries = Array.isArray(issueSummaries.value) ? issueSummaries.value : [];
+  let baseItems = [];
+
+  if (summaries.length) {
+    baseItems = summaries
+      .filter((item) => Number(item?.households || 0) > 0)
+      .map((item, index) => ({
+        label: String(item?.issue_name || ""),
+        count: Number(item?.households || 0),
+        sourceIndex: index
+      }));
+  } else {
+    const counts = issueCounts.value || {};
+    baseItems = Object.entries(counts)
+      .filter(([, count]) => Number(count || 0) > 0)
+      .map(([label, count], index) => ({
+        label,
+        count: Number(count || 0),
+        sourceIndex: index
+      }));
+  }
+
+  const maxHouseholds = Math.max(...baseItems.map((item) => Number(item.count || 0)), 0);
+
+  const scoredItems = baseItems.map((item) => {
+    const householdsAffected = Number(item.count || 0);
+    const affectedScoreRaw = maxHouseholds > 0 ? (householdsAffected / maxHouseholds) * 10 : 0;
+    const affectedScore = householdsAffected > 0 ? Math.max(1, affectedScoreRaw) : 0;
+    const coverageGapPercent = maxHouseholds > 0 ? (householdsAffected / maxHouseholds) * 10 : 0;
+    const issueImpactLevel = Number(impactScores[item.label] ?? 5);
+    const issueImportanceCategory = Number(importanceCategoryScores[item.label] ?? 6);
+
+    const priorityScore =
+      0.45 * issueImpactLevel +
+      0.25 * issueImportanceCategory +
+      0.20 * affectedScore +
+      0.10 * coverageGapPercent;
+
+    let priorityLevel = "LOW";
+    if (priorityScore >= 8) {
+      priorityLevel = "HIGH";
+    } else if (priorityScore >= 5) {
+      priorityLevel = "MED";
+    }
+
+    return {
+      ...item,
+      priority_score: Math.round(priorityScore * 100) / 100,
+      priority_level: priorityLevel,
+      meta: householdsAffected === 1 ? "1 household" : `${householdsAffected} households`
+    };
+  });
+
+  return scoredItems.sort((a, b) => {
+    if (b.priority_score !== a.priority_score) {
+      return b.priority_score - a.priority_score;
+    }
+    if (b.count !== a.count) {
+      return b.count - a.count;
+    }
+    return a.sourceIndex - b.sourceIndex;
+  });
 });
+
+function getPriorityClass(level) {
+  const normalized = String(level).toUpperCase();
+  if (normalized === "HIGH") return "priority-high";
+  if (normalized === "MEDIUM" || normalized === "MED") return "priority-medium";
+  return "priority-low";
+}
+
+function getPriorityShort(level) {
+  const normalized = String(level).toUpperCase();
+  if (normalized === "HIGH") return "HIGH";
+  if (normalized === "MEDIUM" || normalized === "MED") return "MED";
+  return "LOW";
+}
 
 const sanitationScore = computed(() => {
   const issuePenalty = issueItems.value
@@ -2205,12 +2328,14 @@ async function applyFilters() {
     allAreas.value = Array.isArray(payload?.areas) ? payload.areas : [];
     issueLocations.value = payload?.issue_locations || {};
     issueCounts.value = payload?.issue_counts || {};
+    issueSummaries.value = Array.isArray(payload?.issues) ? payload.issues : [];
     facilitiesData.value = Array.isArray(payload?.facilities) ? payload.facilities : [];
   } catch (error) {
     console.error("Failed to fetch village data:", error);
     allAreas.value = [];
     issueLocations.value = {};
     issueCounts.value = {};
+    issueSummaries.value = [];
     facilitiesData.value = [];
   }
 
@@ -2306,6 +2431,21 @@ onMounted(async () => {
 
   viewerRef.value = viewer;
   cesiumViewer = viewer;
+  
+  // Add Cesium error handling
+  Cesium.Ion.defaultAccessToken = Cesium.Ion.defaultAccessToken || "";
+  viewer.scene.renderError.addEventListener((error) => {
+    console.error("Cesium render error:", error);
+  });
+  
+  // Prevent DataCloneError from crashing the viewer
+  window.addEventListener("error", (event) => {
+    if (event.message && event.message.includes("DataCloneError")) {
+      console.error("DataCloneError caught:", event);
+      event.preventDefault();
+    }
+  });
+  
   viewer.shadows = true;
   viewer.scene.globe.enableLighting = true;
 
@@ -2350,6 +2490,7 @@ onMounted(async () => {
   allAreas.value = Array.isArray(payload?.areas) ? payload.areas : [];
   issueLocations.value = payload?.issue_locations || {};
   issueCounts.value = payload?.issue_counts || {};
+  issueSummaries.value = Array.isArray(payload?.issues) ? payload.issues : [];
   facilitiesData.value = Array.isArray(payload?.facilities) ? payload.facilities : [];
 
   renderSceneData();
@@ -2389,65 +2530,101 @@ async function loadAndRenderSolution(issue) {
       `http://localhost:8080/solution?issue=${encodeURIComponent(issue)}&village=${encodeURIComponent(villageName)}`
     );
     const solution = await response.json();
-    const safeSolution = sanitizeSolutionPayload(solution);
+    // Deep clone to ensure all references are plain serializable objects
+    const deepClonedSolution = JSON.parse(JSON.stringify(toRaw(solution || {})));
+    const safeSolution = sanitizeSolutionPayload(deepClonedSolution);
     currentSolution.value = safeSolution;
 
     const safeHouses = sanitizeHouses(safeSolution.houses);
     const solutionHouses = safeHouses.map((house) => ({ lat: house.lat, lng: house.lng }));
 
     if (mapMode.value === "3d") {
-      clearLegacyHouseMarkers3D();
-      if (isElectricityIssue) {
-        safeRenderElectricitySolution3D({
-          ...safeSolution,
-          houses: safeHouses
-        });
-        focusCameraOnHouses(solutionHouses);
-      }
-      if (isWaterIssue) {
-        safeRenderWaterSolution3D(safeSolution);
-        const waterHouses = sanitizeLatLngObjects(safeSolution?.affected_houses);
-        focusCameraOnHouses(waterHouses);
-      }
-      if (isToiletIssue) {
-        safeRenderToiletSolution3D(safeSolution);
-        const toiletHouses = sanitizeLatLngObjects(safeSolution?.affected_houses);
-        focusCameraOnHouses(toiletHouses);
-      }
-      if (isHospitalIssue) {
-        safeRenderHospitalSolution3D(safeSolution);
-        const hospitalHouses = sanitizeLatLngObjects(safeSolution?.affected_houses);
-        focusCameraOnHouses(hospitalHouses);
-      }
-      if (isWastewaterIssue) {
-        safeRenderWastewaterSolution3D(safeSolution);
-        const wastewaterHouses = sanitizeLatLngObjects(safeSolution?.affected_houses);
-        focusCameraOnHouses(wastewaterHouses);
-      }
-      if (isAnganwadiIssue) {
-        safeRenderAnganwadiSolution3D(safeSolution);
-        const anganwadiHouses = sanitizeLatLngObjects(safeSolution?.affected_houses);
-        focusCameraOnHouses(anganwadiHouses);
+      try {
+        clearLegacyHouseMarkers3D();
+        if (isElectricityIssue) {
+          try {
+            safeRenderElectricitySolution3D({
+              ...safeSolution,
+              houses: safeHouses
+            });
+            focusCameraOnHouses(solutionHouses);
+          } catch (electricityError) {
+            console.error("Electricity render error:", electricityError);
+          }
+        }
+        if (isWaterIssue) {
+          try {
+            safeRenderWaterSolution3D(safeSolution);
+            const waterHouses = sanitizeLatLngObjects(safeSolution?.affected_houses);
+            focusCameraOnHouses(waterHouses);
+          } catch (waterError) {
+            console.error("Water render error:", waterError);
+          }
+        }
+        if (isToiletIssue) {
+          try {
+            safeRenderToiletSolution3D(safeSolution);
+            const toiletHouses = sanitizeLatLngObjects(safeSolution?.affected_houses);
+            focusCameraOnHouses(toiletHouses);
+          } catch (toiletError) {
+            console.error("Toilet render error:", toiletError);
+          }
+        }
+        if (isHospitalIssue) {
+          try {
+            safeRenderHospitalSolution3D(safeSolution);
+            const hospitalHouses = sanitizeLatLngObjects(safeSolution?.affected_houses);
+            focusCameraOnHouses(hospitalHouses);
+          } catch (hospitalError) {
+            console.error("Hospital render error:", hospitalError);
+          }
+        }
+        if (isWastewaterIssue) {
+          try {
+            safeRenderWastewaterSolution3D(safeSolution);
+            const wastewaterHouses = sanitizeLatLngObjects(safeSolution?.affected_houses);
+            focusCameraOnHouses(wastewaterHouses);
+          } catch (wastewaterError) {
+            console.error("Wastewater render error:", wastewaterError);
+          }
+        }
+        if (isAnganwadiIssue) {
+          try {
+            safeRenderAnganwadiSolution3D(safeSolution);
+            const anganwadiHouses = sanitizeLatLngObjects(safeSolution?.affected_houses);
+            focusCameraOnHouses(anganwadiHouses);
+          } catch (anganwadiError) {
+            console.error("Anganwadi render error:", anganwadiError);
+          }
+        }
+      } catch (generalError) {
+        console.error("General 3D render error:", generalError);
       }
     }
-    if (mapMode.value === "2d" && isElectricityIssue) {
-      renderElectricitySolution2D(safeSolution);
-    }
-    if (mapMode.value === "2d" && isWaterIssue) {
-      console.log("Water Solution 2D:", safeSolution);
-      renderWaterSolution2D(safeSolution);
-    }
-    if (mapMode.value === "2d" && isToiletIssue) {
-      renderToiletSolution2D(safeSolution);
-    }
-    if (mapMode.value === "2d" && isHospitalIssue) {
-      renderHospitalSolution2D(safeSolution);
-    }
-    if (mapMode.value === "2d" && isWastewaterIssue) {
-      renderWastewaterSolution2D(safeSolution);
-    }
-    if (mapMode.value === "2d" && isAnganwadiIssue) {
-      renderAnganwadiSolution2D(safeSolution);
+    if (mapMode.value === "2d") {
+      try {
+        if (isElectricityIssue) {
+          renderElectricitySolution2D(safeSolution);
+        }
+        if (isWaterIssue) {
+          console.log("Water Solution 2D:", safeSolution);
+          renderWaterSolution2D(safeSolution);
+        }
+        if (isToiletIssue) {
+          renderToiletSolution2D(safeSolution);
+        }
+        if (isHospitalIssue) {
+          renderHospitalSolution2D(safeSolution);
+        }
+        if (isWastewaterIssue) {
+          renderWastewaterSolution2D(safeSolution);
+        }
+        if (isAnganwadiIssue) {
+          renderAnganwadiSolution2D(safeSolution);
+        }
+      } catch (error2d) {
+        console.error("2D render error:", error2d);
+      }
     }
   } catch (error) {
     console.error("Failed to load solution:", error);
@@ -2709,20 +2886,8 @@ function renderWaterSolution3D(solution) {
     }
 
     segments.forEach((segment, segIndex) => {
-      const positions = [];
-      let previous = null;
-      segment.path.forEach((point) => {
-        const lat = Number(point?.lat);
-        const lng = Number(point?.lng);
-        if (Number.isFinite(lat) && Number.isFinite(lng)) {
-          if (!previous || Math.abs(previous.lat - lat) > 1e-10 || Math.abs(previous.lng - lng) > 1e-10) {
-            positions.push(Cesium.Cartesian3.fromDegrees(lng, lat, 0));
-            previous = { lat, lng };
-          }
-        }
-      });
-
-      if (positions.length < 2) {
+      const pathFlat = toDegreesArray(segment.path);
+      if (pathFlat.length < 4) {
         return;
       }
 
@@ -2731,7 +2896,7 @@ function renderWaterSolution3D(solution) {
           name: "water-pipeline-line",
           id: `water-line-${index}-${segment.key}-${segIndex}`,
           polyline: {
-            positions,
+            positions: Cesium.Cartesian3.fromDegreesArray(pathFlat),
             width: segment.width,
             material: Cesium.Color.CYAN,
             arcType: Cesium.ArcType.NONE,
@@ -2855,20 +3020,8 @@ function renderToiletSolution3D(solution) {
         return;
       }
 
-      const positions = [];
-      let previous = null;
-      points.forEach((point) => {
-        const lat = Number(point?.lat);
-        const lng = Number(point?.lng);
-        if (Number.isFinite(lat) && Number.isFinite(lng)) {
-          if (!previous || Math.abs(previous.lat - lat) > 1e-10 || Math.abs(previous.lng - lng) > 1e-10) {
-            positions.push(Cesium.Cartesian3.fromDegrees(lng, lat, 0));
-            previous = { lat, lng };
-          }
-        }
-      });
-
-      if (positions.length < 2) {
+      const pathFlat = toDegreesArray(points);
+      if (pathFlat.length < 4) {
         return;
       }
 
@@ -2877,7 +3030,7 @@ function renderToiletSolution3D(solution) {
           name: "toilet-connection-line",
           id: `toilet-line-${idx}-${pathIndex}`,
           polyline: {
-            positions,
+            positions: Cesium.Cartesian3.fromDegreesArray(pathFlat),
             width: 2,
             material: Cesium.Color.fromCssColorString("#00bcd4"),
             arcType: Cesium.ArcType.NONE,
@@ -2986,20 +3139,8 @@ function renderHospitalSolution3D(solution) {
         return;
       }
 
-      const positions = [];
-      let previous = null;
-      points.forEach((point) => {
-        const lat = Number(point?.lat);
-        const lng = Number(point?.lng);
-        if (Number.isFinite(lat) && Number.isFinite(lng)) {
-          if (!previous || Math.abs(previous.lat - lat) > 1e-10 || Math.abs(previous.lng - lng) > 1e-10) {
-            positions.push(Cesium.Cartesian3.fromDegrees(lng, lat, 0));
-            previous = { lat, lng };
-          }
-        }
-      });
-
-      if (positions.length < 2) {
+      const pathFlat = toDegreesArray(points);
+      if (pathFlat.length < 4) {
         return;
       }
 
@@ -3008,7 +3149,7 @@ function renderHospitalSolution3D(solution) {
           name: "hospital-connection-line",
           id: `hospital-line-${idx}-${pathIndex}`,
           polyline: {
-            positions,
+            positions: Cesium.Cartesian3.fromDegreesArray(pathFlat),
             width: 2,
             material: Cesium.Color.fromCssColorString("#1e88e5"),
             arcType: Cesium.ArcType.NONE,
@@ -3132,20 +3273,8 @@ function renderWastewaterSolution3D(solution) {
         return;
       }
 
-      const positions = [];
-      let previous = null;
-      points.forEach((point) => {
-        const lat = Number(point?.lat);
-        const lng = Number(point?.lng);
-        if (Number.isFinite(lat) && Number.isFinite(lng)) {
-          if (!previous || Math.abs(previous.lat - lat) > 1e-10 || Math.abs(previous.lng - lng) > 1e-10) {
-            positions.push(Cesium.Cartesian3.fromDegrees(lng, lat, 0));
-            previous = { lat, lng };
-          }
-        }
-      });
-
-      if (positions.length < 2) {
+      const pathFlat = toDegreesArray(points);
+      if (pathFlat.length < 4) {
         return;
       }
 
@@ -3154,7 +3283,7 @@ function renderWastewaterSolution3D(solution) {
           name: "wastewater-connection-line",
           id: `wastewater-line-${idx}-${pathIndex}`,
           polyline: {
-            positions,
+            positions: Cesium.Cartesian3.fromDegreesArray(pathFlat),
             width: 2,
             material: Cesium.Color.fromCssColorString("#1e88e5"),
             arcType: Cesium.ArcType.NONE,
@@ -3262,23 +3391,27 @@ function renderAnganwadiSolution3D(solution) {
         return;
       }
 
-      const positions = [];
-      points.forEach((point) => {
-        positions.push(Cesium.Cartesian3.fromDegrees(point.lng, point.lat, 0));
-      });
+      const pathFlat = toDegreesArray(points);
+      if (pathFlat.length < 4) {
+        return;
+      }
 
-      const lineEntity = cesiumViewer.entities.add({
-        name: "anganwadi-connection-line",
-        id: `anganwadi-line-${idx}-${pathIndex}`,
-        polyline: {
-          positions,
-          width: 2,
-          material: Cesium.Color.BLUE,
-          arcType: Cesium.ArcType.NONE,
-          clampToGround: false
-        }
-      });
-      cesiumSolutionLayer.push(lineEntity.id);
+      try {
+        const lineEntity = cesiumViewer.entities.add({
+          name: "anganwadi-connection-line",
+          id: `anganwadi-line-${idx}-${pathIndex}`,
+          polyline: {
+            positions: Cesium.Cartesian3.fromDegreesArray(pathFlat),
+            width: 2,
+            material: Cesium.Color.BLUE,
+            arcType: Cesium.ArcType.NONE,
+            clampToGround: false
+          }
+        });
+        cesiumSolutionLayer.push(lineEntity.id);
+      } catch (lineError) {
+        console.warn("Skipped invalid anganwadi pipeline segment:", lineError);
+      }
     });
   });
 }
@@ -4192,6 +4325,19 @@ function clearSolutionLayers() {
   font-size: 12px;
 }
 
+.priority-legend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+
+.priority-legend-label {
+  font-size: 12px;
+  color: var(--panel-subtitle);
+  font-weight: 600;
+}
+
 .issue-chip {
   width: 100%;
   margin-bottom: 8px;
@@ -4199,8 +4345,9 @@ function clearSolutionLayers() {
   border: 1px solid var(--chip-border);
   border-radius: 10px;
   display: flex;
-  justify-content: space-between;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
   background: var(--chip-bg);
   color: var(--chip-text);
   cursor: pointer;
@@ -4212,9 +4359,55 @@ function clearSolutionLayers() {
   cursor: not-allowed;
 }
 
-.issue-chip span {
+.issue-chip .issue-count {
   color: var(--chip-meta);
   font-weight: 600;
+  text-align: left;
+  font-size: 12px;
+}
+
+.issue-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.issue-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+}
+
+.issue-name {
+  text-align: left;
+  font-weight: 600;
+}
+
+.issue-priority-badge {
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-weight: 600;
+  min-width: 42px;
+  text-align: center;
+}
+
+.issue-priority-badge.priority-high {
+  background-color: #ffe5e5;
+  color: #d32f2f;
+}
+
+.issue-priority-badge.priority-medium {
+  background-color: #fff3e0;
+  color: #f57c00;
+}
+
+.issue-priority-badge.priority-low {
+  background-color: #e8f5e9;
+  color: #2e7d32;
 }
 
 .issue-chip:hover {

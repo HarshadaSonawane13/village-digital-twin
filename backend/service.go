@@ -1,10 +1,34 @@
 package main
 
 import (
+	"database/sql"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 )
+
+func getInfraCost(db *sql.DB, infraType string) float64 {
+	if db == nil {
+		return 0
+	}
+
+	var cost float64
+
+	query := `
+SELECT cost_per_unit
+FROM infra_cost
+WHERE infra_type = ?
+LIMIT 1
+`
+
+	err := db.QueryRow(query, infraType).Scan(&cost)
+	if err != nil {
+		return 0
+	}
+
+	return cost
+}
 
 func GetFacilities(village string) ([]Facility, error) {
 	query := `
@@ -160,7 +184,7 @@ func createPolygon(lat, lng float64) [][]float64 {
 }
 
 // 🔷 STEP 4: MAIN DIGITAL TWIN LOGIC WITH EXTENDED SURVEY DATA
-func ProcessData(houses []House, facilities []Facility) ([]Area, map[string][]IssueLocation, map[string]int) {
+func ProcessData(houses []House, facilities []Facility) ([]Area, map[string][]IssueLocation, map[string]int, []IssueSummary) {
 	schoolFacilities := filterFacilitiesByType(facilities, []string{"school"})
 	hospitalFacilities := filterFacilitiesByType(facilities, []string{"hospital"})
 
@@ -190,13 +214,18 @@ func ProcessData(houses []House, facilities []Facility) ([]Area, map[string][]Is
 		"Hospital Access Gap":         {},
 	}
 
+	issuePopulation := map[string]int{}
+	totalPopulation := 0
+
 	for _, h := range houses {
 		lat := h.Lat
 		lng := h.Lng
+		totalPopulation += h.Members
 
 		// Toilet issue: check only Toilet field
 		if h.Toilet == 0 {
 			issueCounts["Low Toilet Coverage"]++
+			issuePopulation["Low Toilet Coverage"] += h.Members
 			issueLocations["Low Toilet Coverage"] = append(
 				issueLocations["Low Toilet Coverage"],
 				IssueLocation{Lat: lat, Lng: lng},
@@ -206,6 +235,7 @@ func ProcessData(houses []House, facilities []Facility) ([]Area, map[string][]Is
 		// Drinking water issue: check only DrinkingWater field
 		if h.DrinkingWater == 0 {
 			issueCounts["Low Drinking Water Coverage"]++
+			issuePopulation["Low Drinking Water Coverage"] += h.Members
 			issueLocations["Low Drinking Water Coverage"] = append(
 				issueLocations["Low Drinking Water Coverage"],
 				IssueLocation{Lat: lat, Lng: lng},
@@ -215,6 +245,7 @@ func ProcessData(houses []House, facilities []Facility) ([]Area, map[string][]Is
 		// Electricity issue: check only Electricity field
 		if h.Electricity == 0 {
 			issueCounts["No Electricity Access"]++
+			issuePopulation["No Electricity Access"] += h.Members
 			issueLocations["No Electricity Access"] = append(
 				issueLocations["No Electricity Access"],
 				IssueLocation{Lat: lat, Lng: lng},
@@ -224,6 +255,7 @@ func ProcessData(houses []House, facilities []Facility) ([]Area, map[string][]Is
 		// Wastewater issue: poor disposal or hygiene risk indicators
 		if h.Drainage == 0 || h.Soakpit == 0 || h.Cleanliness <= 1 {
 			issueCounts["Poor Wastewater Management"]++
+			issuePopulation["Poor Wastewater Management"] += h.Members
 			issueLocations["Poor Wastewater Management"] = append(
 				issueLocations["Poor Wastewater Management"],
 				IssueLocation{Lat: lat, Lng: lng},
@@ -233,6 +265,7 @@ func ProcessData(houses []House, facilities []Facility) ([]Area, map[string][]Is
 		// Road issue: check only AccessRoad field
 		if h.AccessRoad == 0 {
 			issueCounts["Poor Road Connectivity"]++
+			issuePopulation["Poor Road Connectivity"] += h.Members
 			issueLocations["Poor Road Connectivity"] = append(
 				issueLocations["Poor Road Connectivity"],
 				IssueLocation{Lat: lat, Lng: lng},
@@ -242,6 +275,7 @@ func ProcessData(houses []House, facilities []Facility) ([]Area, map[string][]Is
 		// Housing issue: check only KutchaHouse field
 		if h.KutchaHouse == 1 {
 			issueCounts["Housing Infrastructure Need"]++
+			issuePopulation["Housing Infrastructure Need"] += h.Members
 			issueLocations["Housing Infrastructure Need"] = append(
 				issueLocations["Housing Infrastructure Need"],
 				IssueLocation{Lat: lat, Lng: lng},
@@ -251,6 +285,7 @@ func ProcessData(houses []House, facilities []Facility) ([]Area, map[string][]Is
 		// Anganwadi issue
 		if h.AnganwadiAvailable == 0 {
 			issueCounts["Anganwadi Gap"]++
+			issuePopulation["Anganwadi Gap"] += h.Members
 			issueLocations["Anganwadi Gap"] = append(
 				issueLocations["Anganwadi Gap"],
 				IssueLocation{Lat: lat, Lng: lng},
@@ -260,6 +295,7 @@ func ProcessData(houses []House, facilities []Facility) ([]Area, map[string][]Is
 		// School issue: mark gap if nearest school is farther than threshold.
 		if hasFacilityGapByDistance(h, schoolFacilities, schoolCoverageThresholdMeters) {
 			issueCounts["School Gap"]++
+			issuePopulation["School Gap"] += h.Members
 			issueLocations["School Gap"] = append(
 				issueLocations["School Gap"],
 				IssueLocation{Lat: lat, Lng: lng},
@@ -271,6 +307,7 @@ func ProcessData(houses []House, facilities []Facility) ([]Area, map[string][]Is
 		hospitalFacilityGap := hasFacilityGapByDistance(h, hospitalFacilities, hospitalCoverageThresholdMeters)
 		if hospitalDistanceGap || hospitalFacilityGap {
 			issueCounts["Hospital Access Gap"]++
+			issuePopulation["Hospital Access Gap"] += h.Members
 			issueLocations["Hospital Access Gap"] = append(
 				issueLocations["Hospital Access Gap"],
 				IssueLocation{Lat: lat, Lng: lng},
@@ -283,6 +320,80 @@ func ProcessData(houses []House, facilities []Facility) ([]Area, map[string][]Is
 		fmt.Printf("%s → %d houses\n", issueKey, count)
 	}
 	fmt.Println("==========================================")
+
+	severityWeight := map[string]float64{
+		"Low Drinking Water Coverage": 10,
+		"Poor Wastewater Management":  9,
+		"No Electricity Access":       8,
+		"Low Toilet Coverage":         7,
+		"Hospital Access Gap":         7,
+		"Poor Road Connectivity":      6,
+		"Anganwadi Gap":               5,
+		"School Gap":                  5,
+		"Housing Infrastructure Need": 4,
+	}
+
+	costEfficiencyWeight := map[string]float64{
+		"Low Drinking Water Coverage": 0.55,
+		"No Electricity Access":       0.62,
+		"Low Toilet Coverage":         0.78,
+		"Anganwadi Gap":               0.74,
+		"Poor Wastewater Management":  0.64,
+		"Hospital Access Gap":         0.35,
+		"School Gap":                  0.45,
+		"Poor Road Connectivity":      0.42,
+		"Housing Infrastructure Need": 0.58,
+	}
+
+	issueSummaries := make([]IssueSummary, 0, len(issueCounts))
+	totalHouseholds := len(houses)
+	for issueName, households := range issueCounts {
+		if households <= 0 {
+			continue
+		}
+
+		affectedPopulation := issuePopulation[issueName]
+		affectedPopulationRatio := 0.0
+		if totalPopulation > 0 {
+			affectedPopulationRatio = float64(affectedPopulation) / float64(totalPopulation)
+		}
+
+		coverageGapPercent := 0.0
+		if totalHouseholds > 0 {
+			coverageGapPercent = float64(households) / float64(totalHouseholds)
+		}
+
+		severity := severityWeight[issueName]
+		costEfficiency := costEfficiencyWeight[issueName]
+
+		priorityScore :=
+			0.35*affectedPopulationRatio +
+				0.25*coverageGapPercent +
+				0.25*(severity/10.0) +
+				0.15*costEfficiency
+
+		priorityLevel := "LOW"
+		if priorityScore >= 0.75 {
+			priorityLevel = "HIGH"
+		} else if priorityScore >= 0.5 {
+			priorityLevel = "MEDIUM"
+		}
+
+		issueSummaries = append(issueSummaries, IssueSummary{
+			IssueName:          issueName,
+			Households:         households,
+			AffectedPopulation: affectedPopulation,
+			PriorityScore:      math.Round(priorityScore*100) / 100,
+			PriorityLevel:      priorityLevel,
+		})
+	}
+
+	sort.SliceStable(issueSummaries, func(i, j int) bool {
+		if issueSummaries[i].PriorityScore == issueSummaries[j].PriorityScore {
+			return issueSummaries[i].IssueName < issueSummaries[j].IssueName
+		}
+		return issueSummaries[i].PriorityScore > issueSummaries[j].PriorityScore
+	})
 
 	// 🔥 AREA CLUSTERING LOGIC (SEPARATE FROM ISSUE LOCATIONS)
 	areaMap := make(map[string]*Area)
@@ -593,7 +704,7 @@ func ProcessData(houses []House, facilities []Facility) ([]Area, map[string][]Is
 	}
 	fmt.Println("===============================")
 
-	return areas, issueLocations, issueCounts
+	return areas, issueLocations, issueCounts, issueSummaries
 }
 
 // Helper: Calculate Euclidean distance between two coordinates
@@ -1077,6 +1188,32 @@ func generateToiletSolution(solution *Solution, houses []House) *Solution {
 	if len(affected) == 0 {
 		solution.ToiletDetails = []ToiletSolutionDetail{}
 		solution.ToiletAnalysis = &ToiletAnalysis{}
+		solution.ToiletPlan = &ToiletInfraPlan{
+			SolutionType: "toilet_infra_plan",
+			RecommendedSolution: ToiletRecommendedSolution{
+				IndividualToilets: 0,
+				SharedToilets:     0,
+				CommunityToilets:  0,
+				EstimatedCost:     0,
+				CostBreakdown: map[string]float64{
+					"individual_toilet": 0,
+					"shared_toilet":     0,
+					"community_toilet":  0,
+				},
+			},
+		}
+		solution.RecommendedSolution = map[string]any{
+			"individual_toilets_required": 0,
+			"shared_toilets_required":     0,
+			"community_toilets_required":  0,
+			"estimated_cost":              0,
+			"cost_breakdown": map[string]float64{
+				"individual_toilet": 0,
+				"shared_toilet":     0,
+				"community_toilet":  0,
+			},
+		}
+		solution.EstimatedCost = 0
 		solution.Problem = "No households without toilet access"
 		solution.SolutionText = "No intervention required"
 		solution.Impact = "N/A"
@@ -1140,6 +1277,41 @@ func generateToiletSolution(solution *Solution, houses []House) *Solution {
 	if totalHouses > 0 {
 		coveragePercent = (float64(len(available)) / float64(totalHouses)) * 100
 		gapPercent = (float64(len(affected)) / float64(totalHouses)) * 100
+	}
+
+	individualCost := getInfraCost(db, "individual_toilet")
+	sharedCost := getInfraCost(db, "shared_toilet")
+	communityCost := getInfraCost(db, "community_toilet")
+
+	totalCost :=
+		(float64(individualCount) * individualCost) +
+			(float64(sharedCount) * sharedCost) +
+			(float64(communityCount) * communityCost)
+
+	solution.EstimatedCost = math.Round(totalCost)
+	solution.CostBreakdown = map[string]float64{
+		"individual_toilet": float64(individualCount) * individualCost,
+		"shared_toilet":     float64(sharedCount) * sharedCost,
+		"community_toilet":  float64(communityCount) * communityCost,
+	}
+
+	solution.ToiletPlan = &ToiletInfraPlan{
+		SolutionType: "toilet_infra_plan",
+		RecommendedSolution: ToiletRecommendedSolution{
+			IndividualToilets: individualCount,
+			SharedToilets:     sharedCount,
+			CommunityToilets:  communityCount,
+			EstimatedCost:     math.Round(totalCost),
+			CostBreakdown:     solution.CostBreakdown,
+		},
+	}
+
+	solution.RecommendedSolution = map[string]any{
+		"individual_toilets_required": individualCount,
+		"shared_toilets_required":     sharedCount,
+		"community_toilets_required":  communityCount,
+		"estimated_cost":              math.Round(totalCost),
+		"cost_breakdown":              solution.CostBreakdown,
 	}
 
 	solution.ToiletAnalysis = &ToiletAnalysis{
@@ -1225,6 +1397,8 @@ func generateAnganwadiSolution(solution *Solution, houses []House, facilities []
 				TotalNewAnganwadi: 0,
 				ChildrenCovered:   0,
 				ClusterLocations:  []AnganwadiClusterLocation{},
+				EstimatedCost:     0,
+				CostBreakdown:     map[string]float64{},
 			},
 			ExpectedImpact: []string{
 				"improved_child_support",
@@ -1234,6 +1408,15 @@ func generateAnganwadiSolution(solution *Solution, houses []House, facilities []
 			},
 			GeographicInsight: "Children households are already covered within existing Anganwadi reach.",
 		}
+		solution.RecommendedSolution = map[string]any{
+			"total_new_anganwadi": 0,
+			"children_covered":    0,
+			"estimated_cost":      0,
+			"cost_breakdown": map[string]float64{
+				"anganwadi_center": 0,
+			},
+		}
+		solution.EstimatedCost = 0
 		solution.AnganwadiAnalysis = &AnganwadiAnalysis{
 			AffectedHouses:   0,
 			AffectedChildren: 0,
@@ -1311,6 +1494,15 @@ func generateAnganwadiSolution(solution *Solution, houses []House, facilities []
 	}
 
 	coverageAfter := 100.0
+	anganwadiCost := getInfraCost(db, "anganwadi_center")
+	totalCost := float64(totalNewAnganwadi) * anganwadiCost
+	costBreakdown := map[string]float64{
+		"anganwadi_center": float64(totalNewAnganwadi) * anganwadiCost,
+	}
+
+	solution.EstimatedCost = math.Round(totalCost)
+	solution.CostBreakdown = costBreakdown
+
 	solution.AnganwadiPlan = &AnganwadiInfraPlan{
 		SolutionType:       "anganwadi_infra_plan",
 		AffectedHouses:     len(affected),
@@ -1322,6 +1514,8 @@ func generateAnganwadiSolution(solution *Solution, houses []House, facilities []
 			TotalNewAnganwadi: totalNewAnganwadi,
 			ChildrenCovered:   childrenCovered,
 			ClusterLocations:  solution.AnganwadiDetails,
+			EstimatedCost:     math.Round(totalCost),
+			CostBreakdown:     costBreakdown,
 		},
 		ExpectedImpact: []string{
 			"improved_child_support",
@@ -1330,6 +1524,13 @@ func generateAnganwadiSolution(solution *Solution, houses []House, facilities []
 			"improved_early_education_access",
 		},
 		GeographicInsight: "Clusters of children are located away from existing Anganwadi facilities.",
+	}
+
+	solution.RecommendedSolution = map[string]any{
+		"total_new_anganwadi": totalNewAnganwadi,
+		"children_covered":    childrenCovered,
+		"estimated_cost":      math.Round(totalCost),
+		"cost_breakdown":      costBreakdown,
 	}
 
 	solution.AnganwadiAnalysis = &AnganwadiAnalysis{
@@ -1364,8 +1565,27 @@ func generateHospitalSolution(solution *Solution, houses []House, facilities []F
 			SubCenters:            0,
 			PrimaryCenters:        0,
 			ProposedFacilities:    []HospitalProposedFacility{},
+			RecommendedSolution: HospitalRecommendedSolution{
+				SubCenters:     0,
+				PrimaryCenters: 0,
+				EstimatedCost:  0,
+				CostBreakdown: map[string]float64{
+					"health_sub_center":     0,
+					"primary_health_center": 0,
+				},
+			},
+		}
+		solution.RecommendedSolution = map[string]any{
+			"sub_centers_required":            0,
+			"primary_health_centers_required": 0,
+			"estimated_cost":                  0,
+			"cost_breakdown": map[string]float64{
+				"health_sub_center":     0,
+				"primary_health_center": 0,
+			},
 		}
 		solution.HospitalAnalysis = &HospitalAnalysis{}
+		solution.EstimatedCost = 0
 		solution.Problem = "No households found for hospital access evaluation"
 		solution.SolutionText = "No intervention required"
 		solution.Impact = "N/A"
@@ -1435,8 +1655,27 @@ func generateHospitalSolution(solution *Solution, houses []House, facilities []F
 			SubCenters:            0,
 			PrimaryCenters:        0,
 			ProposedFacilities:    []HospitalProposedFacility{},
+			RecommendedSolution: HospitalRecommendedSolution{
+				SubCenters:     0,
+				PrimaryCenters: 0,
+				EstimatedCost:  0,
+				CostBreakdown: map[string]float64{
+					"health_sub_center":     0,
+					"primary_health_center": 0,
+				},
+			},
+		}
+		solution.RecommendedSolution = map[string]any{
+			"sub_centers_required":            0,
+			"primary_health_centers_required": 0,
+			"estimated_cost":                  0,
+			"cost_breakdown": map[string]float64{
+				"health_sub_center":     0,
+				"primary_health_center": 0,
+			},
 		}
 		solution.HospitalAnalysis = &HospitalAnalysis{}
+		solution.EstimatedCost = 0
 		solution.Problem = "No households with hospital access gap"
 		solution.SolutionText = "No intervention required"
 		solution.Impact = "N/A"
@@ -1516,12 +1755,40 @@ func generateHospitalSolution(solution *Solution, houses []House, facilities []F
 		gapPercent = (float64(len(affected)) / float64(totalHouses)) * 100
 	}
 
+	subCenterCost := getInfraCost(db, "health_sub_center")
+	phcCost := getInfraCost(db, "primary_health_center")
+	totalCost :=
+		(float64(subCenters) * subCenterCost) +
+			(float64(primaryCenters) * phcCost)
+
 	solution.HospitalPlan = &HospitalInfraPlan{
 		SolutionType:          "hospital_infra_plan",
 		IndividualMobileUnits: mobileUnits,
 		SubCenters:            subCenters,
 		PrimaryCenters:        primaryCenters,
 		ProposedFacilities:    solution.HospitalDetails,
+		RecommendedSolution: HospitalRecommendedSolution{
+			SubCenters:     subCenters,
+			PrimaryCenters: primaryCenters,
+			EstimatedCost:  math.Round(totalCost),
+			CostBreakdown: map[string]float64{
+				"health_sub_center":     float64(subCenters) * subCenterCost,
+				"primary_health_center": float64(primaryCenters) * phcCost,
+			},
+		},
+	}
+
+	solution.EstimatedCost = math.Round(totalCost)
+	solution.CostBreakdown = map[string]float64{
+		"health_sub_center":     float64(subCenters) * subCenterCost,
+		"primary_health_center": float64(primaryCenters) * phcCost,
+	}
+
+	solution.RecommendedSolution = map[string]any{
+		"sub_centers_required":            subCenters,
+		"primary_health_centers_required": primaryCenters,
+		"estimated_cost":                  math.Round(totalCost),
+		"cost_breakdown":                  solution.CostBreakdown,
 	}
 
 	solution.HospitalAnalysis = &HospitalAnalysis{
@@ -1590,9 +1857,36 @@ func generateWastewaterSolution(solution *Solution, houses []House) *Solution {
 			CoverageGapPercent:  0,
 			CoverageBefore:      100,
 			CoverageAfter:       100,
-			Clusters:            []WastewaterSolutionDetail{},
+			RecommendedSolution: WastewaterRecommendedSolution{
+				IndividualSoakPits:  0,
+				SharedSoakPits:      0,
+				DrainagePipelines:   0,
+				MiniTreatmentPlants: 0,
+				EstimatedCost:       0,
+				CostBreakdown: map[string]float64{
+					"individual_soakpit": 0,
+					"shared_soakpit":     0,
+					"drainage_line":      0,
+					"treatment_plant":    0,
+				},
+			},
+			Clusters: []WastewaterSolutionDetail{},
+		}
+		solution.RecommendedSolution = map[string]any{
+			"individual_soak_pits_required":  0,
+			"shared_soak_pits_required":      0,
+			"drainage_pipelines_required":    0,
+			"mini_treatment_plants_required": 0,
+			"estimated_cost":                 0,
+			"cost_breakdown": map[string]float64{
+				"individual_soakpit": 0,
+				"shared_soakpit":     0,
+				"drainage_line":      0,
+				"treatment_plant":    0,
+			},
 		}
 		solution.WastewaterAnalysis = &WastewaterAnalysis{}
+		solution.EstimatedCost = 0
 		solution.Problem = "No households with wastewater management gaps"
 		solution.SolutionText = "No intervention required"
 		solution.Impact = "N/A"
@@ -1663,6 +1957,17 @@ func generateWastewaterSolution(solution *Solution, houses []House) *Solution {
 		coverageGapPercent = (float64(len(affected)) / float64(totalHouses)) * 100
 	}
 
+	soakPitCost := getInfraCost(db, "individual_soakpit")
+	sharedSoakPitCost := getInfraCost(db, "shared_soakpit")
+	drainageCost := getInfraCost(db, "drainage_line")
+	treatmentCost := getInfraCost(db, "treatment_plant")
+
+	totalCost :=
+		(float64(individualSoakPits) * soakPitCost) +
+			(float64(sharedSoakPits) * sharedSoakPitCost) +
+			(float64(drainagePipelines) * drainageCost) +
+			(float64(miniTreatmentPlants) * treatmentCost)
+
 	solution.WastewaterPlan = &WastewaterInfraPlan{
 		SolutionType:        "wastewater_infra_plan",
 		AffectedHousesCount: len(affected),
@@ -1670,7 +1975,37 @@ func generateWastewaterSolution(solution *Solution, houses []House) *Solution {
 		CoverageGapPercent:  math.Round(coverageGapPercent*100) / 100,
 		CoverageBefore:      math.Round(coverageBefore*100) / 100,
 		CoverageAfter:       100,
-		Clusters:            solution.WastewaterDetails,
+		RecommendedSolution: WastewaterRecommendedSolution{
+			IndividualSoakPits:  individualSoakPits,
+			SharedSoakPits:      sharedSoakPits,
+			DrainagePipelines:   drainagePipelines,
+			MiniTreatmentPlants: miniTreatmentPlants,
+			EstimatedCost:       math.Round(totalCost),
+			CostBreakdown: map[string]float64{
+				"individual_soakpit": float64(individualSoakPits) * soakPitCost,
+				"shared_soakpit":     float64(sharedSoakPits) * sharedSoakPitCost,
+				"drainage_line":      float64(drainagePipelines) * drainageCost,
+				"treatment_plant":    float64(miniTreatmentPlants) * treatmentCost,
+			},
+		},
+		Clusters: solution.WastewaterDetails,
+	}
+
+	solution.EstimatedCost = math.Round(totalCost)
+	solution.CostBreakdown = map[string]float64{
+		"individual_soakpit": float64(individualSoakPits) * soakPitCost,
+		"shared_soakpit":     float64(sharedSoakPits) * sharedSoakPitCost,
+		"drainage_line":      float64(drainagePipelines) * drainageCost,
+		"treatment_plant":    float64(miniTreatmentPlants) * treatmentCost,
+	}
+
+	solution.RecommendedSolution = map[string]any{
+		"individual_soak_pits_required":  individualSoakPits,
+		"shared_soak_pits_required":      sharedSoakPits,
+		"drainage_pipelines_required":    drainagePipelines,
+		"mini_treatment_plants_required": miniTreatmentPlants,
+		"estimated_cost":                 math.Round(totalCost),
+		"cost_breakdown":                 solution.CostBreakdown,
 	}
 
 	solution.WastewaterAnalysis = &WastewaterAnalysis{
@@ -1989,6 +2324,7 @@ func generateElectricitySolution(solution *Solution, houses []House) *Solution {
 	solution.Problem = fmt.Sprintf("Households without electricity access (%d households)", len(affected))
 
 	if len(affected) == 0 {
+		solution.EstimatedCost = 0
 		solution.SolutionText = "No affected households for this issue"
 		solution.Impact = "N/A"
 		return solution
@@ -2004,6 +2340,7 @@ func generateElectricitySolution(solution *Solution, houses []House) *Solution {
 		})
 	}
 	totalPoles := 0
+	totalTransformers := 0
 	connectedCount := 0
 
 	for _, h := range affected {
@@ -2017,6 +2354,7 @@ func generateElectricitySolution(solution *Solution, houses []House) *Solution {
 			detail.PolesRequired = 0
 			detail.SolutionType = "new transformer recommended"
 			detail.ConnectionPath = []PathCoordinate{{Lat: h.Lat, Lng: h.Lng}}
+			totalTransformers++
 			solution.ElectricityDetails = append(solution.ElectricityDetails, detail)
 			continue
 		}
@@ -2059,6 +2397,22 @@ func generateElectricitySolution(solution *Solution, houses []House) *Solution {
 
 	solution.SolutionText = "Connect each affected house to the nearest electrified house using dynamic pole network."
 	solution.Impact = fmt.Sprintf("%d houses analyzed, estimated %d poles required", connectedCount, totalPoles)
+
+	poleCost := getInfraCost(db, "electric_pole")
+	transformerCost := getInfraCost(db, "transformer")
+	connectionCost := getInfraCost(db, "house_wiring")
+
+	totalCost :=
+		(float64(totalPoles) * poleCost) +
+			(float64(totalTransformers) * transformerCost) +
+			(float64(connectedCount) * connectionCost)
+
+	solution.EstimatedCost = math.Round(totalCost)
+	solution.CostBreakdown = map[string]float64{
+		"electric_pole": float64(totalPoles) * poleCost,
+		"transformer":   float64(totalTransformers) * transformerCost,
+		"house_wiring":  float64(connectedCount) * connectionCost,
+	}
 
 	return solution
 }
@@ -2321,6 +2675,33 @@ func GenerateSolution(issue string, houses []House, facilities []Facility, villa
 		)
 	} else {
 		solution.SolutionText = fmt.Sprintf("All %d affected households can be served by existing %s facilities.", coveredCount, facilityTypes[0])
+	}
+
+	if issue == "School Gap" {
+		schoolCost := getInfraCost(db, "primary_school")
+		numNewSchools := 0
+		if len(uncoveredHouses) > 0 {
+			numNewSchools = int(math.Ceil(float64(len(uncoveredHouses)) / 400.0))
+		}
+
+		totalCost := float64(numNewSchools) * schoolCost
+		solution.EstimatedCost = math.Round(totalCost)
+		solution.CostBreakdown = map[string]float64{
+			"primary_school": float64(numNewSchools) * schoolCost,
+		}
+		solution.SchoolPlan = &SchoolInfraPlan{
+			SolutionType: "school_infra_plan",
+			RecommendedSolution: SchoolRecommendedSolution{
+				NewSchoolsRequired: numNewSchools,
+				EstimatedCost:      math.Round(totalCost),
+				CostBreakdown:      solution.CostBreakdown,
+			},
+		}
+		solution.RecommendedSolution = map[string]any{
+			"new_schools_required": numNewSchools,
+			"estimated_cost":       math.Round(totalCost),
+			"cost_breakdown":       solution.CostBreakdown,
+		}
 	}
 
 	solution.Impact = fmt.Sprintf("Covers %d of %d households (%.1f%% coverage)", coveredCount, len(affectedHouses), float64(coveredCount)*100/float64(len(affectedHouses)))
