@@ -63,6 +63,32 @@ type IssueSummary struct {
 	PriorityLevel      string  `json:"priority_level"`
 }
 
+type SchemeCoverageItem struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Eligible   int    `json:"eligible"`
+	Covered    int    `json:"covered"`
+	GapPercent int    `json:"gap_percent"`
+}
+
+type SchemeCoverageResponse struct {
+	Schemes []SchemeCoverageItem `json:"schemes"`
+}
+
+type SchemeStatusDetail struct {
+	SchemeID  string `json:"scheme_id"`
+	Eligible  int    `json:"eligible"`
+	Applied   int    `json:"applied"`
+	Approved  int    `json:"approved"`
+	Rejected  int    `json:"rejected"`
+	Benefited int    `json:"benefited"`
+	Gap       int    `json:"gap"`
+}
+
+type SchemeStatusResponse struct {
+	Schemes []SchemeStatusDetail `json:"schemes"`
+}
+
 type Facility struct {
 	Name string  `json:"name"`
 	Type string  `json:"type"`

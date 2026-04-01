@@ -260,3 +260,97 @@ func GetToiletSolution(c *gin.Context) {
 
 	c.JSON(http.StatusOK, solution.ToiletAnalysis)
 }
+
+func GetSchemeCoverage(c *gin.Context) {
+	village := strings.TrimSpace(c.Query("village"))
+	if village == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "Missing village parameter",
+		})
+		return
+	}
+
+	houses, err := FetchHouses()
+	if err != nil {
+		log.Println("ERROR FetchHouses:", err)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "Failed to fetch data",
+		})
+		return
+	}
+
+	villageKey := strings.ToLower(village)
+	filtered := make([]House, 0, len(houses))
+	for _, house := range houses {
+		if strings.Contains(strings.ToLower(house.VillageName), villageKey) {
+			filtered = append(filtered, house)
+		}
+	}
+
+	coverage := ComputeSchemeCoverage(filtered)
+	c.JSON(http.StatusOK, SchemeCoverageResponse{
+		Schemes: coverage,
+	})
+}
+
+func GetSchemeStatus(c *gin.Context) {
+	village := strings.TrimSpace(c.Query("village"))
+	if village == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "Missing village parameter",
+		})
+		return
+	}
+
+	houses, err := FetchHouses()
+	if err != nil {
+		log.Println("ERROR FetchHouses:", err)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "Failed to fetch data",
+		})
+		return
+	}
+
+	villageKey := strings.ToLower(village)
+	filtered := make([]House, 0, len(houses))
+	for _, house := range houses {
+		if strings.Contains(strings.ToLower(house.VillageName), villageKey) {
+			filtered = append(filtered, house)
+		}
+	}
+
+	status := ComputeSchemeStatus(filtered)
+	c.JSON(http.StatusOK, SchemeStatusResponse{
+		Schemes: status,
+	})
+}
+
+// 🔷 GET HOUSES API - RETURNS FULL SURVEY DATA FOR CLIENT-SIDE FILTERING
+func GetHouses(c *gin.Context) {
+	village := c.Query("village")
+
+	houses, err := FetchHouses()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "Failed to fetch houses",
+		})
+		return
+	}
+
+	if village != "" {
+		var filteredHouses []House
+		for _, house := range houses {
+			if strings.Contains(strings.ToLower(house.VillageName), strings.ToLower(village)) {
+				filteredHouses = append(filteredHouses, house)
+			}
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"houses": filteredHouses,
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"houses": houses,
+	})
+}

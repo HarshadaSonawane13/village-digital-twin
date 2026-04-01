@@ -193,6 +193,48 @@
             </option>
           </select>
         </div>
+
+        <div v-if="selectedSchemeFullStatus" class="summary-card selected-scheme-card">
+          <p class="facilities-title"><b>{{ selectedSchemeMeta?.label || selectedSchemeDetails?.name || selectedSchemeFullStatus.scheme_id }}</b></p>
+
+          <div class="scheme-detail-row">
+            <span>Eligible</span>
+            <span>{{ selectedSchemeFullStatus.eligible }}</span>
+          </div>
+
+          <div class="scheme-detail-row">
+            <span>Applied</span>
+            <span>{{ selectedSchemeFullStatus.applied }}</span>
+          </div>
+
+          <div class="scheme-detail-row">
+            <span>Approved</span>
+            <span>{{ selectedSchemeFullStatus.approved }}</span>
+          </div>
+
+          <div class="scheme-detail-row">
+            <span>Rejected</span>
+            <span>{{ selectedSchemeFullStatus.rejected }}</span>
+          </div>
+
+          <div class="scheme-detail-row">
+            <span>Benefited</span>
+            <span>{{ selectedSchemeFullStatus.benefited }}</span>
+          </div>
+
+          <div class="scheme-detail-row gap-text">
+            <span>Gap</span>
+            <span>{{ selectedSchemeFullStatus.gap }}</span>
+          </div>
+        </div>
+
+        <div class="summary-card scheme-coverage-card" v-if="schemeCoverage.length">
+          <p class="facilities-title"><b>Scheme Coverage Status</b></p>
+          <div v-for="s in schemeCoverage" :key="s.id" class="coverage-row">
+            <span>{{ s.name }}</span>
+            <span>{{ Math.max(0, 100 - Number(s.gap_percent || 0)) }}%</span>
+          </div>
+        </div>
       </template>
       
       <template v-else-if="isVillageApplied && selectedIssue">
@@ -280,6 +322,10 @@ const issueLocations = ref({});
 const issueCounts = ref({});
 const issueSummaries = ref([]);
 const facilitiesData = ref([]);
+const schemeCoverage = ref([]);
+const schemeStatusDetails = ref([]);
+const allHouses = ref([]);
+const allSurveyData = ref([]);
 const isVillageApplied = ref(false);
 const markerHoverHandlerRef = ref(null);
 const mapMode = ref("3d");
@@ -305,6 +351,8 @@ let osmSchemeLayer = null;
 let cesiumSolutionLayer = null;
 let cesiumBoundaryEntity = null;
 let isRecoveringRenderError = false;
+let isSchemeCoverageLoading = false;
+let isSchemeStatusLoading = false;
 
 const schemeMap = {
   pmay: {
@@ -376,6 +424,101 @@ const schemeOptions = [
   { id: "electricity", label: "Saubhagya Electricity Connection" },
   { id: "soakpit", label: "Greywater / Soakpit" }
 ];
+
+const selectedSchemeMap = {
+  "PMAY-G Housing": "pmay",
+  "PMAY-G Housing Scheme": "pmay",
+  "Swachh Bharat Toilet (IHHL)": "toilet",
+  "Jal Jeevan Mission (Tap Water)": "water",
+  "Saubhagya Electricity": "electricity",
+  "Saubhagya Electricity Connection": "electricity",
+  "Greywater / Soakpit": "soakpit",
+  pmay: "pmay",
+  toilet: "toilet",
+  water: "water",
+  electricity: "electricity",
+  soakpit: "soakpit"
+};
+
+const selectedSchemeId = computed(() => {
+  const raw = String(selectedScheme.value || "").trim();
+  if (!raw) {
+    return null;
+  }
+  const mapped = selectedSchemeMap[raw];
+  if (mapped) {
+    return mapped;
+  }
+  return raw.toLowerCase();
+});
+
+const selectedSchemeMeta = computed(() => {
+  const schemeId = selectedSchemeId.value;
+  if (!schemeId) {
+    return null;
+  }
+  return schemeMap[schemeId] || null;
+});
+
+const selectedSchemeDetails = computed(() => {
+  const schemeId = selectedSchemeId.value;
+  if (!schemeId) {
+    return null;
+  }
+  return schemeCoverage.value.find((item) => String(item?.id || "").trim().toLowerCase() === schemeId) || null;
+});
+
+const selectedSchemeFullStatus = computed(() => {
+  const schemeId = selectedSchemeId.value;
+  if (!schemeId) {
+    return null;
+  }
+
+  return schemeStatusDetails.value.find((item) => String(item?.scheme_id || "").trim().toLowerCase() === schemeId) || null;
+});
+
+// === CENTRALIZED ELIGIBILITY FUNCTION ===
+// Single source of truth for scheme eligibility rules.
+// Matches backend logic in service.go exactly.
+function isHouseEligibleForScheme(house, schemeId) {
+  if (!house) return false;
+
+  const kutchaHouse = Number(house?.kutcha_house ?? house?.KutchaHouse);
+  const pmayNeeded = Number(house?.pmay_needed ?? house?.PmayNeeded);
+  const toilet = Number(house?.toilet ?? house?.Toilet);
+  const tapWater = Number(house?.tap_water ?? house?.TapWater);
+  const electricity = Number(house?.electricity ?? house?.Electricity);
+  const soakpit = Number(house?.soakpit ?? house?.Soakpit);
+  const drainage = Number(house?.drainage ?? house?.Drainage);
+
+  switch (schemeId) {
+    case "pmay":
+      return (
+        kutchaHouse === 1
+        ||
+        pmayNeeded === 1
+      );
+
+    case "toilet":
+      return toilet === 0;
+
+    case "water":
+      return tapWater === 0;
+
+    case "electricity":
+      return electricity === 0;
+
+    case "soakpit":
+      return (
+        soakpit === 0
+        &&
+        drainage === 0
+      );
+
+    default:
+      return false;
+  }
+}
 
 function isDataCloneError(errorLike) {
   const text = String(errorLike?.message || errorLike || "").toLowerCase();
@@ -1126,7 +1269,7 @@ const issueAnalysis = computed(() => {
 
   const coordinates = isElectricityIssue
     ? sanitizeHouses(currentSolution.value?.houses)
-        .filter((house) => Number(house?.electricity) !== 1)
+        .filter((house) => isHouseEligibleForScheme(house, "electricity"))
         .map((house) => ({ lat: Number(house.lat), lng: Number(house.lng) }))
     : isWaterIssue
       ? sanitizeLatLngObjects(waterDetails.map((item) => item?.affected_house))
@@ -1139,7 +1282,7 @@ const issueAnalysis = computed(() => {
     : sanitizeLatLngObjects(issueLocations.value?.[selectedIssueName]);
 
   const safeHouses = sanitizeHouses(currentSolution.value?.houses);
-  const affectedByHouseData = safeHouses.filter((house) => Number(house?.electricity) !== 1);
+  const affectedByHouseData = safeHouses.filter((house) => isHouseEligibleForScheme(house, "electricity"));
 
   const affectedHouses = isElectricityIssue
     ? (affectedByHouseData.length || coordinates.length)
@@ -1507,32 +1650,39 @@ function clearSchemeLayer() {
 }
 
 function getFilteredSchemeHouses() {
-  const schemeId = selectedScheme.value;
-  const config = schemeMap[schemeId];
-  if (!schemeId || !config?.issueKey) {
+  if (!selectedSchemeId.value) {
     return [];
   }
 
-  const source = Array.isArray(issueLocations.value?.[config.issueKey])
-    ? issueLocations.value[config.issueKey]
-    : [];
+  // === Merge survey data (eligibility) with house data (coordinates) ===
+  const safeSurvey = JSON.parse(JSON.stringify(allSurveyData.value || []));
+  const safeHouses = JSON.parse(JSON.stringify(allHouses.value || []));
 
-  const dedupe = new Set();
-  return source
-    .map((house) => {
-      const lat = Number(house?.lat);
-      const lng = Number(house?.lng);
-      return { lat, lng, eligible: Number.isFinite(lat) && Number.isFinite(lng) };
-    })
-    .filter((house) => house.eligible)
-    .filter((house) => {
-      const key = `${house.lat.toFixed(6)},${house.lng.toFixed(6)}`;
-      if (dedupe.has(key)) {
-        return false;
-      }
-      dedupe.add(key);
-      return true;
-    });
+  // Create lookup for coordinates by house_id
+  const houseMap = {};
+  safeHouses.forEach((h) => {
+    houseMap[h.house_id] = h;
+  });
+
+  // Filter eligible survey houses
+  const eligibleSurveyHouses = safeSurvey.filter((h) =>
+    isHouseEligibleForScheme(h, selectedSchemeId.value)
+  );
+
+  // Attach coordinates from houses table
+  const result = eligibleSurveyHouses
+    .map((h) => ({
+      ...h,
+      lat: houseMap[h.house_id]?.lat,
+      lng: houseMap[h.house_id]?.lng
+    }))
+    .filter((h) => h.lat !== undefined && h.lng !== undefined);
+
+  console.log(
+    `[Scheme Filter] ${selectedSchemeId.value}: ${eligibleSurveyHouses.length} eligible, ${result.length} with coordinates`
+  );
+
+  return result;
 }
 
 function getSafeSchemeHouses() {
@@ -1639,6 +1789,8 @@ function renderSchemeLayer() {
     toggleFacilityVisibility(true);
     return;
   }
+
+  ensureSchemeDashboardDataLoaded();
 
   toggleFacilityVisibility(false);
 
@@ -2641,6 +2793,111 @@ function selectIssue(issue) {
   renderSchemeLayer();
 }
 
+async function fetchSchemeCoverage(village) {
+  const villageName = String(village?.label || village || "")
+    .split(" (")[0]
+    .trim();
+  if (!villageName) {
+    schemeCoverage.value = [];
+    return;
+  }
+
+  try {
+    const response = await fetch(`http://localhost:8080/api/scheme-coverage?village=${encodeURIComponent(villageName)}`);
+    const payload = await response.json();
+    const schemes = Array.isArray(payload?.schemes) ? payload.schemes : [];
+    schemeCoverage.value = JSON.parse(JSON.stringify(schemes));
+  } catch (error) {
+    console.error("Failed to fetch scheme coverage:", error);
+    schemeCoverage.value = [];
+  }
+}
+
+async function fetchSchemeStatus(village) {
+  const villageName = String(village?.label || village || "")
+    .split(" (")[0]
+    .trim();
+  if (!villageName) {
+    schemeStatusDetails.value = [];
+    return;
+  }
+
+  try {
+    const response = await fetch(`http://localhost:8080/api/scheme-status?village=${encodeURIComponent(villageName)}`);
+    const payload = await response.json();
+    const schemes = Array.isArray(payload?.schemes) ? payload.schemes : [];
+    schemeStatusDetails.value = JSON.parse(JSON.stringify(schemes));
+  } catch (error) {
+    console.error("Failed to fetch scheme status:", error);
+    schemeStatusDetails.value = [];
+  }
+}
+
+function ensureSchemeDashboardDataLoaded() {
+  if (!selectedVillage.value) {
+    return;
+  }
+
+  if (!schemeCoverage.value.length && !isSchemeCoverageLoading) {
+    isSchemeCoverageLoading = true;
+    fetchSchemeCoverage(selectedVillage.value)
+      .finally(() => {
+        isSchemeCoverageLoading = false;
+      });
+  }
+
+  if (!schemeStatusDetails.value.length && !isSchemeStatusLoading) {
+    isSchemeStatusLoading = true;
+    fetchSchemeStatus(selectedVillage.value)
+      .finally(() => {
+        isSchemeStatusLoading = false;
+      });
+  }
+}
+
+async function fetchHouses(village) {
+  const villageName = String(village?.label || village || "")
+    .split(" (")[0]
+    .trim();
+  if (!villageName) {
+    allHouses.value = [];
+    allSurveyData.value = [];
+    return;
+  }
+
+  try {
+    const response = await fetch(`http://localhost:8080/api/houses?village=${encodeURIComponent(villageName)}`);
+    const payload = await response.json();
+    const houses = Array.isArray(payload?.houses) ? payload.houses : [];
+
+    // Separate survey fields (eligibility) from house fields (coordinates)
+    const surveyData = houses.map((h) => ({
+      house_id: Number(h?.house_id ?? h?.HouseID),
+      village_id: Number(h?.village_id ?? h?.VillageID),
+      soakpit: Number(h?.soakpit ?? h?.Soakpit),
+      drainage: Number(h?.drainage ?? h?.Drainage),
+      toilet: Number(h?.toilet ?? h?.Toilet),
+      tap_water: Number(h?.tap_water ?? h?.TapWater),
+      electricity: Number(h?.electricity ?? h?.Electricity),
+      kutcha_house: Number(h?.kutcha_house ?? h?.KutchaHouse),
+      pmay_needed: Number(h?.pmay_needed ?? h?.PmayNeeded)
+    }));
+
+    const houseCoords = houses.map((h) => ({
+      house_id: Number(h?.house_id ?? h?.HouseID),
+      lat: Number(h?.lat ?? h?.Lat),
+      lng: Number(h?.lng ?? h?.Lng)
+    }));
+
+    allSurveyData.value = JSON.parse(JSON.stringify(surveyData));
+    allHouses.value = JSON.parse(JSON.stringify(houseCoords));
+  } catch (error) {
+    console.error("Failed to fetch house data:", error);
+    allHouses.value = [];
+    allSurveyData.value = [];
+  }
+}
+
 async function applyFilters() {
   if (!canApply.value) {
     return;
@@ -2655,6 +2912,9 @@ async function applyFilters() {
     issueCounts.value = payload?.issue_counts || {};
     issueSummaries.value = Array.isArray(payload?.issues) ? payload.issues : [];
     facilitiesData.value = Array.isArray(payload?.facilities) ? payload.facilities : [];
+    await fetchHouses(selectedVillage.value);
+    await fetchSchemeCoverage(villageName);
+    await fetchSchemeStatus(selectedVillage.value);
   } catch (error) {
     console.error("Failed to fetch village data:", error);
     allAreas.value = [];
@@ -2662,6 +2922,10 @@ async function applyFilters() {
     issueCounts.value = {};
     issueSummaries.value = [];
     facilitiesData.value = [];
+    schemeCoverage.value = [];
+    schemeStatusDetails.value = [];
+    allHouses.value = [];
+    allSurveyData.value = [];
   }
 
   selectedIssue.value = null;
@@ -2688,6 +2952,10 @@ function onDistrictChange() {
   isVillageApplied.value = false;
   selectedIssue.value = null;
   selectedScheme.value = null;
+  schemeCoverage.value = [];
+  schemeStatusDetails.value = [];
+  allHouses.value = [];
+  allSurveyData.value = [];
   selectedArea.value = null;
   selectedTalukaKey.value = "";
   selectedGpKey.value = "";
@@ -2699,6 +2967,10 @@ function onTalukaChange() {
   isVillageApplied.value = false;
   selectedIssue.value = null;
   selectedScheme.value = null;
+  schemeCoverage.value = [];
+  schemeStatusDetails.value = [];
+  allHouses.value = [];
+  allSurveyData.value = [];
   selectedArea.value = null;
   selectedGpKey.value = "";
   selectedVillageKey.value = "";
@@ -2709,6 +2981,10 @@ function onGpChange() {
   isVillageApplied.value = false;
   selectedIssue.value = null;
   selectedScheme.value = null;
+  schemeCoverage.value = [];
+  schemeStatusDetails.value = [];
+  allHouses.value = [];
+  allSurveyData.value = [];
   selectedArea.value = null;
   selectedVillageKey.value = "";
   clearVillageBoundary();
@@ -2717,6 +2993,10 @@ function onGpChange() {
 function resetView() {
   selectedIssue.value = null;
   selectedScheme.value = null;
+  schemeCoverage.value = [];
+  schemeStatusDetails.value = [];
+  allHouses.value = [];
+  allSurveyData.value = [];
   selectedArea.value = null;
   currentSolution.value = null;
   hideVillageTooltip();
@@ -4959,6 +5239,42 @@ function clearSolutionLayers() {
 .scheme-filter-select:disabled {
   background: var(--select-disabled-bg);
   color: var(--select-disabled-text);
+}
+
+.scheme-coverage-card {
+  margin-top: 12px;
+}
+
+.selected-scheme-card {
+  margin-top: 10px;
+  padding: 10px;
+  font-size: 13px;
+}
+
+.scheme-detail-row {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+
+.gap-text {
+  color: #e74c3c;
+  font-weight: 600;
+  border-top: 1px solid #eee;
+  padding-top: 5px;
+  margin-top: 5px;
+}
+
+.coverage-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  margin-bottom: 4px;
+  opacity: 0.85;
+}
+
+.coverage-row:last-child {
+  margin-bottom: 0;
 }
 
 .analysis-card {

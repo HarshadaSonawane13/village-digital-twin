@@ -28,6 +28,9 @@ func main() {
 	r.GET("/solution", GetSolution)
 	r.GET("/api/water-solution", GetWaterSolution)
 	r.GET("/api/toilet-solution", GetToiletSolution)
+	r.GET("/api/scheme-coverage", GetSchemeCoverage)
+	r.GET("/api/scheme-status", GetSchemeStatus)
+	r.GET("/api/houses", GetHouses)
 
 	r.Run(":8080")
 }

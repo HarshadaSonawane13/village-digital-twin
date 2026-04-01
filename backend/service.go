@@ -8,6 +8,190 @@ import (
 	"strings"
 )
 
+func ComputeSchemeCoverage(houses []House) []SchemeCoverageItem {
+	total := len(houses)
+	if total == 0 {
+		return []SchemeCoverageItem{}
+	}
+
+	countBy := func(predicate func(House) bool) int {
+		count := 0
+		for _, house := range houses {
+			if predicate(house) {
+				count++
+			}
+		}
+		return count
+	}
+
+	gapPercent := func(eligible int) int {
+		if total <= 0 {
+			return 0
+		}
+		percent := int(math.Round((float64(eligible) / float64(total)) * 100))
+		if percent < 0 {
+			return 0
+		}
+		if percent > 100 {
+			return 100
+		}
+		return percent
+	}
+
+	pmayEligible := countBy(func(h House) bool { return h.KutchaHouse == 1 || h.PmayNeeded == 1 })
+	pmayCovered := countBy(func(h House) bool { return h.KutchaHouse == 0 })
+
+	toiletEligible := countBy(func(h House) bool { return h.Toilet == 0 })
+	toiletCovered := countBy(func(h House) bool { return h.Toilet == 1 })
+
+	waterEligible := countBy(func(h House) bool { return h.TapWater == 0 })
+	waterCovered := countBy(func(h House) bool { return h.TapWater == 1 })
+
+	electricityEligible := countBy(func(h House) bool { return h.Electricity == 0 })
+	electricityCovered := countBy(func(h House) bool { return h.Electricity == 1 })
+
+	soakpitEligible := countBy(func(h House) bool { return h.Soakpit == 0 && int(h.Drainage) == 0 })
+	soakpitCovered := countBy(func(h House) bool { return h.Soakpit == 1 || int(h.Drainage) == 1 })
+
+	return []SchemeCoverageItem{
+		{
+			ID:         "pmay",
+			Name:       "PMAY-G Housing",
+			Eligible:   pmayEligible,
+			Covered:    pmayCovered,
+			GapPercent: gapPercent(pmayEligible),
+		},
+		{
+			ID:         "toilet",
+			Name:       "Swachh Bharat Toilet",
+			Eligible:   toiletEligible,
+			Covered:    toiletCovered,
+			GapPercent: gapPercent(toiletEligible),
+		},
+		{
+			ID:         "water",
+			Name:       "Jal Jeevan Mission",
+			Eligible:   waterEligible,
+			Covered:    waterCovered,
+			GapPercent: gapPercent(waterEligible),
+		},
+		{
+			ID:         "electricity",
+			Name:       "Saubhagya Electricity",
+			Eligible:   electricityEligible,
+			Covered:    electricityCovered,
+			GapPercent: gapPercent(electricityEligible),
+		},
+		{
+			ID:         "soakpit",
+			Name:       "Greywater Management",
+			Eligible:   soakpitEligible,
+			Covered:    soakpitCovered,
+			GapPercent: gapPercent(soakpitEligible),
+		},
+	}
+}
+
+func ComputeSchemeStatus(houses []House) []SchemeStatusDetail {
+	statusMap := map[string]*SchemeStatusDetail{
+		"pmay": {
+			SchemeID: "pmay",
+		},
+		"toilet": {
+			SchemeID: "toilet",
+		},
+		"water": {
+			SchemeID: "water",
+		},
+		"electricity": {
+			SchemeID: "electricity",
+		},
+		"soakpit": {
+			SchemeID: "soakpit",
+		},
+	}
+
+	houseIDs := make([]int, 0, len(houses))
+	for _, house := range houses {
+		houseIDs = append(houseIDs, house.HouseID)
+
+		if house.KutchaHouse == 1 || house.PmayNeeded == 1 {
+			statusMap["pmay"].Eligible++
+		}
+		if house.Toilet == 0 {
+			statusMap["toilet"].Eligible++
+		}
+		if house.TapWater == 0 {
+			statusMap["water"].Eligible++
+		}
+		if house.Electricity == 0 {
+			statusMap["electricity"].Eligible++
+		}
+		if house.Soakpit == 0 && int(house.Drainage) == 0 {
+			statusMap["soakpit"].Eligible++
+		}
+	}
+
+	if db != nil && len(houseIDs) > 0 {
+		placeholders := make([]string, 0, len(houseIDs))
+		args := make([]any, 0, len(houseIDs))
+		for _, id := range houseIDs {
+			placeholders = append(placeholders, "?")
+			args = append(args, id)
+		}
+
+		query := `
+			SELECT scheme_id, status, COUNT(*) as count
+			FROM scheme_applications
+			WHERE house_id IN (` + strings.Join(placeholders, ",") + `)
+			GROUP BY scheme_id, status
+		`
+
+		rows, err := db.Query(query, args...)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var schemeID string
+				var status string
+				var count int
+
+				if scanErr := rows.Scan(&schemeID, &status, &count); scanErr != nil {
+					continue
+				}
+
+				detail, ok := statusMap[strings.ToLower(strings.TrimSpace(schemeID))]
+				if !ok {
+					continue
+				}
+
+				switch strings.ToLower(strings.TrimSpace(status)) {
+				case "applied":
+					detail.Applied = count
+				case "approved":
+					detail.Approved = count
+				case "rejected":
+					detail.Rejected = count
+				case "benefited":
+					detail.Benefited = count
+				}
+			}
+		}
+	}
+
+	keys := []string{"pmay", "toilet", "water", "electricity", "soakpit"}
+	result := make([]SchemeStatusDetail, 0, len(keys))
+	for _, key := range keys {
+		detail := statusMap[key]
+		detail.Gap = detail.Eligible - detail.Benefited
+		if detail.Gap < 0 {
+			detail.Gap = 0
+		}
+		result = append(result, *detail)
+	}
+
+	return result
+}
+
 func getInfraCost(db *sql.DB, infraType string) float64 {
 	if db == nil {
 		return 0
