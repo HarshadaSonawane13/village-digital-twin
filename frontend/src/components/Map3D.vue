@@ -182,6 +182,17 @@
           <p class="facility-item">Water Tank: {{ villageSummary.facilities.water_tank }}</p>
           <p class="facility-item">Mobile Tower: {{ villageSummary.facilities.mobile_tower }}</p>
         </div>
+
+        <div class="summary-card scheme-card">
+          <p class="facilities-title"><b>Scheme Beneficiaries</b></p>
+          <label class="scheme-filter-label" for="schemeFilter">Scheme Filter</label>
+          <select id="schemeFilter" class="scheme-filter-select" v-model="selectedScheme" :disabled="!isVillageApplied">
+            <option :value="null">Select Scheme</option>
+            <option v-for="option in schemeOptions" :key="option.id" :value="option.id">
+              {{ option.label }}
+            </option>
+          </select>
+        </div>
       </template>
       
       <template v-else-if="isVillageApplied && selectedIssue">
@@ -273,6 +284,8 @@ const isVillageApplied = ref(false);
 const markerHoverHandlerRef = ref(null);
 const mapMode = ref("3d");
 const themeMode = ref("light");
+const selectedScheme = ref(null);
+let schemeLayer = [];
 const villageTooltip = ref({
   visible: false,
   left: 0,
@@ -288,8 +301,109 @@ let osmIssueLayer = null;
 let osmFacilityLayer = null;
 let osmSolutionLayer = null;
 let osmBoundaryLayer = null;
+let osmSchemeLayer = null;
 let cesiumSolutionLayer = null;
 let cesiumBoundaryEntity = null;
+let isRecoveringRenderError = false;
+
+const schemeMap = {
+  pmay: {
+    label: "PMAY-G Housing Scheme",
+    officialName: "PMAY-G Housing Scheme",
+    color: "#e74c3c",
+    issueKey: "Housing Infrastructure Need"
+  },
+  toilet: {
+    label: "Swachh Bharat Toilet (IHHL)",
+    officialName: "Swachh Bharat Mission (Gramin) - IHHL Toilet",
+    color: "#f39c12",
+    issueKey: "Low Toilet Coverage"
+  },
+  water: {
+    label: "Jal Jeevan Mission (Tap Water)",
+    officialName: "Jal Jeevan Mission - Tap Water Connection",
+    color: "#3498db",
+    issueKey: "Low Drinking Water Coverage"
+  },
+  electricity: {
+    label: "Saubhagya Electricity Connection",
+    officialName: "Saubhagya - Household Electricity Connection",
+    color: "#f1c40f",
+    issueKey: "No Electricity Access"
+  },
+  soakpit: {
+    label: "Greywater / Soakpit",
+    officialName: "Swachh Bharat Mission (Gramin) - Greywater / Soakpit",
+    color: "#9b59b6",
+    issueKey: "Poor Wastewater Management"
+  },
+  pmjay: {
+    label: "Ayushman Bharat - PMJAY",
+    officialName: "Ayushman Bharat - PMJAY",
+    color: "#16a085",
+    future: true
+  },
+  ujjwala: {
+    label: "Pradhan Mantri Ujjwala Yojana",
+    officialName: "Pradhan Mantri Ujjwala Yojana",
+    color: "#d35400",
+    future: true
+  },
+  fasal_bima: {
+    label: "Pradhan Mantri Fasal Bima Yojana",
+    officialName: "Pradhan Mantri Fasal Bima Yojana",
+    color: "#2e7d32",
+    future: true
+  },
+  namo_shetkari: {
+    label: "Namo Shetkari MahaSamman Nidhi",
+    officialName: "Namo Shetkari MahaSamman Nidhi",
+    color: "#1565c0",
+    future: true
+  },
+  birsa_krishi: {
+    label: "Birsa Munda Krishi Kranti Yojana",
+    officialName: "Birsa Munda Krishi Kranti Yojana",
+    color: "#6d4c41",
+    future: true
+  }
+};
+
+const schemeOptions = [
+  { id: "pmay", label: "PMAY-G Housing Scheme" },
+  { id: "toilet", label: "Swachh Bharat Toilet (IHHL)" },
+  { id: "water", label: "Jal Jeevan Mission (Tap Water)" },
+  { id: "electricity", label: "Saubhagya Electricity Connection" },
+  { id: "soakpit", label: "Greywater / Soakpit" }
+];
+
+function isDataCloneError(errorLike) {
+  const text = String(errorLike?.message || errorLike || "").toLowerCase();
+  return text.includes("datacloneerror")
+    || (text.includes("postmessage") && text.includes("worker") && text.includes("clone"));
+}
+
+function recoverCesiumRenderFromCloneError(errorLike) {
+  if (!cesiumViewer || isRecoveringRenderError) {
+    return;
+  }
+  if (!isDataCloneError(errorLike)) {
+    return;
+  }
+
+  isRecoveringRenderError = true;
+  try {
+    // Keep village + issue context intact, but clear volatile solution geometry.
+    clearSolutionLayers();
+    clearLegacyHouseMarkers3D();
+    if (cesiumViewer.scene) {
+      cesiumViewer.scene.requestRender();
+    }
+    cesiumViewer.useDefaultRenderLoop = true;
+  } finally {
+    isRecoveringRenderError = false;
+  }
+}
 
 const MAHARASHTRA_VIEW = {
   lng: 75.7139,
@@ -1206,6 +1320,18 @@ watch(themeMode, (newTheme) => {
   localStorage.setItem("digital-twin-theme", newTheme);
 });
 
+watch(selectedScheme, () => {
+  renderSchemeLayer();
+});
+
+watch(mapMode, () => {
+  renderSchemeLayer();
+});
+
+watch(selectedIssue, () => {
+  renderSchemeLayer();
+});
+
 function formatMeters(value) {
   const meters = Number(value);
   if (!Number.isFinite(meters)) {
@@ -1335,6 +1461,196 @@ const issueItems = computed(() => {
     return a.sourceIndex - b.sourceIndex;
   });
 });
+
+function toggleFacilityVisibility(show) {
+  const viewer = viewerRef.value;
+  if (viewer) {
+    viewer.entities.values.forEach((entity) => {
+      const entityType = entity?.properties?.entityType?.getValue?.();
+      if (entity?.name === "facility" || entity?.name === "facility-marker" || entityType === "facility-shape" || entityType === "facility-marker" || entityType === "facility") {
+        entity.show = Boolean(show);
+      }
+    });
+  }
+
+  if (osmMap && osmFacilityLayer) {
+    const hasLayer = osmMap.hasLayer(osmFacilityLayer);
+    if (show && !hasLayer) {
+      osmFacilityLayer.addTo(osmMap);
+    }
+    if (!show && hasLayer) {
+      osmMap.removeLayer(osmFacilityLayer);
+    }
+  }
+}
+
+function clearSchemeLayer() {
+  const viewer = viewerRef.value;
+  if (viewer && Array.isArray(schemeLayer)) {
+    schemeLayer.forEach((entityRef) => {
+      try {
+        if (typeof entityRef === "string") {
+          viewer.entities.removeById(entityRef);
+          return;
+        }
+        viewer.entities.remove(entityRef);
+      } catch (err) {
+        // Ignore stale Cesium entity references during layer cleanup.
+      }
+    });
+  }
+  schemeLayer = [];
+
+  if (osmSchemeLayer) {
+    osmSchemeLayer.clearLayers();
+  }
+}
+
+function getFilteredSchemeHouses() {
+  const schemeId = selectedScheme.value;
+  const config = schemeMap[schemeId];
+  if (!schemeId || !config?.issueKey) {
+    return [];
+  }
+
+  const source = Array.isArray(issueLocations.value?.[config.issueKey])
+    ? issueLocations.value[config.issueKey]
+    : [];
+
+  const dedupe = new Set();
+  return source
+    .map((house) => {
+      const lat = Number(house?.lat);
+      const lng = Number(house?.lng);
+      return { lat, lng, eligible: Number.isFinite(lat) && Number.isFinite(lng) };
+    })
+    .filter((house) => house.eligible)
+    .filter((house) => {
+      const key = `${house.lat.toFixed(6)},${house.lng.toFixed(6)}`;
+      if (dedupe.has(key)) {
+        return false;
+      }
+      dedupe.add(key);
+      return true;
+    });
+}
+
+function getSafeSchemeHouses() {
+  return getFilteredSchemeHouses()
+    .map((house) => ({
+      lat: Number(house?.lat),
+      lng: Number(house?.lng),
+      eligible: Number.isFinite(Number(house?.lat)) && Number.isFinite(Number(house?.lng))
+    }))
+    .filter((house) => house.eligible);
+}
+
+function add3DSchemeHighlight(house, color) {
+  const viewer = viewerRef.value;
+  if (!viewer) {
+    return;
+  }
+
+  const lng = Number(house?.lng);
+  const lat = Number(house?.lat);
+  if (!Number.isFinite(lng) || !Number.isFinite(lat)) {
+    return;
+  }
+
+  const WALL_COLOR = "#f2e6d9";
+  const ROOF_COLORS = {
+    pmay: "#d63031",
+    toilet: "#e67e22",
+    water: "#0984e3",
+    electricity: "#f1c40f",
+    soakpit: "#6c5ce7"
+  };
+  const wallHeight = 12;
+  const roofHeight = 4;
+  const width = 12;
+  const depth = 12;
+  const roofColor = ROOF_COLORS[selectedScheme.value] || color;
+  const wallPosition = Cesium.Cartesian3.fromDegrees(lng, lat, wallHeight / 2);
+  const roofPosition = Cesium.Cartesian3.fromDegrees(lng, lat, wallHeight + roofHeight / 2);
+
+  const wall = viewer.entities.add({
+    name: "scheme-house",
+    position: wallPosition,
+    box: {
+      dimensions: new Cesium.Cartesian3(width, depth, wallHeight),
+      material: Cesium.Color.fromCssColorString(WALL_COLOR),
+      outline: false
+    }
+  });
+
+  const roof = viewer.entities.add({
+    name: "scheme-house",
+    position: roofPosition,
+    box: {
+      dimensions: new Cesium.Cartesian3(width + 1, depth + 1, roofHeight),
+      material: Cesium.Color.fromCssColorString(roofColor),
+      outline: false
+    }
+  });
+
+  if (wall) {
+    schemeLayer.push(wall);
+  }
+  if (roof) {
+    schemeLayer.push(roof);
+  }
+}
+
+function add2DSchemeMarker(house, color) {
+  if (!osmMap) {
+    return;
+  }
+
+  if (!osmSchemeLayer) {
+    osmSchemeLayer = L.layerGroup().addTo(osmMap);
+  }
+
+  const marker = L.circleMarker([house.lat, house.lng], {
+    radius: 7,
+    color,
+    fillColor: color,
+    fillOpacity: 0.92,
+    weight: 1
+  });
+
+  marker.addTo(osmSchemeLayer);
+}
+
+function renderSchemeLayer() {
+  clearSchemeLayer();
+
+  if (!isVillageApplied.value || !selectedVillage.value) {
+    toggleFacilityVisibility(true);
+    return;
+  }
+
+  if (selectedIssue.value) {
+    return;
+  }
+
+  const schemeId = selectedScheme.value;
+  const config = schemeMap[schemeId];
+  if (!schemeId || !config) {
+    toggleFacilityVisibility(true);
+    return;
+  }
+
+  toggleFacilityVisibility(false);
+
+  const safeHouses = getSafeSchemeHouses();
+  safeHouses.forEach((house) => {
+    if (mapMode.value === "3d") {
+      add3DSchemeHighlight(house, config.color);
+    } else {
+      add2DSchemeMarker(house, config.color);
+    }
+  });
+}
 
 function getPriorityClass(level) {
   const normalized = String(level).toUpperCase();
@@ -1772,6 +2088,8 @@ function switchMap(mode) {
   if (isVillageApplied.value && selectedVillage.value) {
     renderVillageBoundary(selectedVillage.value);
   }
+
+  renderSchemeLayer();
 }
 
 function initOSM() {
@@ -1791,6 +2109,7 @@ function initOSM() {
   osmBoundaryLayer = L.layerGroup().addTo(osmMap);
   osmIssueLayer = L.layerGroup().addTo(osmMap);
   osmFacilityLayer = L.layerGroup().addTo(osmMap);
+  osmSchemeLayer = L.layerGroup().addTo(osmMap);
 }
 
 function getFacilityEmojiForType(type) {
@@ -2214,6 +2533,8 @@ function renderSceneData() {
   hideVillageTooltip();
 
   if (!isVillageApplied.value || !selectedVillage.value) {
+    clearSchemeLayer();
+    toggleFacilityVisibility(true);
     return;
   }
 
@@ -2227,6 +2548,8 @@ function renderSceneData() {
     renderFacilities(facilitiesData.value);
     renderFacilitiesOSM(facilitiesData.value);
   }
+
+  renderSchemeLayer();
 }
 
 function flyToVillage() {
@@ -2314,6 +2637,8 @@ function selectIssue(issue) {
     clearSolutionLayers();
     currentSolution.value = null;
   }
+
+  renderSchemeLayer();
 }
 
 async function applyFilters() {
@@ -2340,6 +2665,7 @@ async function applyFilters() {
   }
 
   selectedIssue.value = null;
+  selectedScheme.value = null;
   selectedArea.value = null;
   currentSolution.value = null;
   if (viewerRef.value) {
@@ -2355,11 +2681,13 @@ async function applyFilters() {
   renderSceneData();
   renderFacilities(facilitiesData.value);
   renderFacilitiesOSM(facilitiesData.value);
+  renderSchemeLayer();
 }
 
 function onDistrictChange() {
   isVillageApplied.value = false;
   selectedIssue.value = null;
+  selectedScheme.value = null;
   selectedArea.value = null;
   selectedTalukaKey.value = "";
   selectedGpKey.value = "";
@@ -2370,6 +2698,7 @@ function onDistrictChange() {
 function onTalukaChange() {
   isVillageApplied.value = false;
   selectedIssue.value = null;
+  selectedScheme.value = null;
   selectedArea.value = null;
   selectedGpKey.value = "";
   selectedVillageKey.value = "";
@@ -2379,6 +2708,7 @@ function onTalukaChange() {
 function onGpChange() {
   isVillageApplied.value = false;
   selectedIssue.value = null;
+  selectedScheme.value = null;
   selectedArea.value = null;
   selectedVillageKey.value = "";
   clearVillageBoundary();
@@ -2386,6 +2716,7 @@ function onGpChange() {
 
 function resetView() {
   selectedIssue.value = null;
+  selectedScheme.value = null;
   selectedArea.value = null;
   currentSolution.value = null;
   hideVillageTooltip();
@@ -2398,6 +2729,8 @@ function resetView() {
   clearOSMFacilityMarkers();
   clearOSMVillageMarker();
   clearSolutionLayers();
+  clearSchemeLayer();
+  toggleFacilityVisibility(true);
 
   if (selectedVillage.value) {
     isVillageApplied.value = true;
@@ -2406,6 +2739,7 @@ function resetView() {
     addVillageMarkerOSM(selectedVillage.value);
     renderFacilities(facilitiesData.value);
     renderFacilitiesOSM(facilitiesData.value);
+    renderSchemeLayer();
     flyToVillage();
     return;
   }
@@ -2435,13 +2769,28 @@ onMounted(async () => {
   // Add Cesium error handling
   Cesium.Ion.defaultAccessToken = Cesium.Ion.defaultAccessToken || "";
   viewer.scene.renderError.addEventListener((error) => {
+    if (isDataCloneError(error)) {
+      console.warn("Cesium DataCloneError recovered:", error);
+      recoverCesiumRenderFromCloneError(error);
+      return;
+    }
     console.error("Cesium render error:", error);
   });
   
-  // Prevent DataCloneError from crashing the viewer
+  // Prevent DataCloneError from stopping render loop on global errors.
   window.addEventListener("error", (event) => {
-    if (event.message && event.message.includes("DataCloneError")) {
-      console.error("DataCloneError caught:", event);
+    if (isDataCloneError(event?.error || event?.message)) {
+      console.warn("DataCloneError caught:", event);
+      recoverCesiumRenderFromCloneError(event?.error || event?.message);
+      event.preventDefault();
+    }
+  });
+
+  window.addEventListener("unhandledrejection", (event) => {
+    const reason = event?.reason;
+    if (isDataCloneError(reason)) {
+      console.warn("DataCloneError promise rejection caught:", reason);
+      recoverCesiumRenderFromCloneError(reason);
       event.preventDefault();
     }
   });
@@ -4582,6 +4931,34 @@ function clearSolutionLayers() {
   color: var(--text-primary);
   background: var(--select-bg);
   border-radius: 6px;
+}
+
+.scheme-card {
+  margin-top: 12px;
+}
+
+.scheme-filter-label {
+  display: block;
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--label-color);
+}
+
+.scheme-filter-select {
+  width: 100%;
+  border: 1px solid var(--select-border);
+  border-radius: 10px;
+  padding: 9px 10px;
+  background: var(--select-bg);
+  color: var(--select-text);
+  font-size: 14px;
+  outline: none;
+}
+
+.scheme-filter-select:disabled {
+  background: var(--select-disabled-bg);
+  color: var(--select-disabled-text);
 }
 
 .analysis-card {
