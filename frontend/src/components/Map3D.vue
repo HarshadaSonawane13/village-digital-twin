@@ -46,6 +46,9 @@
         <div class="filter-actions">
           <button class="btn apply" :disabled="!canApply" @click="applyFilters">Apply</button>
           <button class="btn reset" @click="resetView">Reset</button>
+          <button class="btn download-report" @click="downloadVillageReport" :disabled="!isVillageApplied">
+            Download Report
+          </button>
           <button class="btn theme-toggle" @click="toggleTheme">
             {{ themeMode === "light" ? "Dark Mode" : "Light Mode" }}
           </button>
@@ -232,7 +235,7 @@
           <p class="facilities-title"><b>Scheme Coverage Status</b></p>
           <div v-for="s in schemeCoverage" :key="s.id" class="coverage-row">
             <span>{{ s.name }}</span>
-            <span>{{ Math.max(0, 100 - Number(s.gap_percent || 0)) }}%</span>
+            <span>{{ getSchemeCoveragePercent(s) }}%</span>
           </div>
         </div>
       </template>
@@ -308,6 +311,8 @@ import { computed, nextTick, onMounted, ref, toRaw, watch } from "vue";
 import * as Cesium from "cesium";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
+import jsPDF from "jspdf";
+import html2canvas from "html2canvas";
 
 const selectedArea = ref(null);
 const selectedIssue = ref(null);
@@ -477,6 +482,21 @@ const selectedSchemeFullStatus = computed(() => {
 
   return schemeStatusDetails.value.find((item) => String(item?.scheme_id || "").trim().toLowerCase() === schemeId) || null;
 });
+
+function getSchemeCoveragePercent(scheme) {
+  const schemeId = String(scheme?.id || "").trim().toLowerCase();
+  const eligible = Number(scheme?.eligible || 0);
+  const status = schemeStatusDetails.value.find(
+    (item) => String(item?.scheme_id || "").trim().toLowerCase() === schemeId
+  );
+  const benefited = Number(status?.benefited || 0);
+
+  if (eligible <= 0) {
+    return 0;
+  }
+
+  return Math.round((benefited / eligible) * 100);
+}
 
 // === CENTRALIZED ELIGIBILITY FUNCTION ===
 // Single source of truth for scheme eligibility rules.
@@ -3093,6 +3113,205 @@ function resetView() {
   flyToMaharashtra();
 }
 
+async function downloadVillageReport() {
+  try {
+    // Clone reactive data safely to avoid DataCloneError
+    const village = JSON.parse(JSON.stringify(villageSummary.value || {}));
+    const coverageData = JSON.parse(JSON.stringify(schemeCoverage.value || []));
+    const statusData = JSON.parse(JSON.stringify(schemeStatusDetails.value || []));
+    const mergedSchemes = coverageData.map((c) => {
+      const status = statusData.find(
+        (s) => String(s?.scheme_id || "").trim().toLowerCase() === String(c?.id || "").trim().toLowerCase()
+      );
+
+      const eligible = Number(c?.eligible || 0);
+      const benefited = Number(status?.benefited || 0);
+
+      return {
+        name: String(c?.name || c?.label || c?.id || "Unknown Scheme"),
+        eligible,
+        applied: Number(status?.applied || 0),
+        approved: Number(status?.approved || 0),
+        rejected: Number(status?.rejected || 0),
+        benefited,
+        gap: Math.max(0, eligible - benefited)
+      };
+    });
+    const issues = JSON.parse(JSON.stringify(issueSummaries.value || []));
+    const facilitiesRaw = JSON.parse(JSON.stringify(facilityCounts.value || {}));
+    const facilityList = [
+      { name: "School", count: Number(facilitiesRaw.school || 0) },
+      { name: "Anganwadi", count: Number(facilitiesRaw.anganwadi || 0) },
+      { name: "Hospital", count: Number(facilitiesRaw.hospital || 0) },
+      { name: "Water Tank", count: Number(facilitiesRaw.waterTank ?? facilitiesRaw.water_tank ?? 0) },
+      { name: "Mobile Tower", count: Number(facilitiesRaw.mobileTower ?? facilitiesRaw.mobile_tower ?? 0) }
+    ];
+
+    console.log("[downloadVillageReport] Starting PDF generation...");
+
+    // Create PDF
+    const doc = new jsPDF("p", "mm", "a4");
+    let y = 15;
+
+    // === TITLE ===
+    doc.setFontSize(18);
+    doc.setTextColor(30, 60, 100);
+    doc.text("Village Development Report", 20, y);
+    y += 10;
+
+    // === BASIC INFORMATION ===
+    doc.setFontSize(13);
+    doc.setTextColor(40, 40, 40);
+    doc.text("Basic Information", 20, y);
+    y += 8;
+
+    doc.setFontSize(11);
+    doc.setTextColor(60, 60, 60);
+    const villageName = village.name || "Village";
+    const totalHouses = village.totalHouses || 0;
+    const population = village.population || 0;
+    const reportDate = new Date().toLocaleDateString();
+
+    doc.text(`Village Name: ${villageName}`, 20, y);
+    y += 6;
+    doc.text(`Total Houses: ${totalHouses}`, 20, y);
+    y += 6;
+    doc.text(`Population: ${population}`, 20, y);
+    y += 6;
+    doc.text(`Report Date: ${reportDate}`, 20, y);
+    y += 10;
+
+    // === FACILITIES ===
+    doc.setFontSize(13);
+    doc.setTextColor(40, 40, 40);
+    doc.text("Facilities Available", 20, y);
+    y += 8;
+
+    doc.setFontSize(11);
+    doc.setTextColor(60, 60, 60);
+    facilityList.forEach((facility) => {
+      doc.text(`${facility.name}: ${facility.count}`, 20, y);
+      y += 6;
+    });
+    y += 6;
+
+    // === VILLAGE ISSUES ===
+    doc.setFontSize(13);
+    doc.setTextColor(40, 40, 40);
+    doc.text("Village Issues Summary", 20, y);
+    y += 8;
+
+    doc.setFontSize(11);
+    doc.setTextColor(60, 60, 60);
+    if (Array.isArray(issues) && issues.length > 0) {
+      issues.forEach((issueItem) => {
+        const issueName = String(issueItem.issue ?? issueItem.issue_name ?? issueItem.name ?? "").trim();
+        const count = Number(issueItem.count ?? issueItem.households ?? issueItem.affected_houses ?? 0);
+        doc.text(`${issueName || "Unknown Issue"}: ${count} houses`, 20, y);
+        y += 6;
+        if (y > 270) {
+          doc.addPage();
+          y = 15;
+        }
+      });
+    } else {
+      doc.text("No issues reported", 20, y);
+      y += 6;
+    }
+    y += 6;
+
+    // === SCHEME ELIGIBILITY ===
+    doc.setFontSize(13);
+    doc.setTextColor(40, 40, 40);
+    doc.text("Scheme Eligibility Overview", 20, y);
+    y += 8;
+
+    doc.setFontSize(10);
+    doc.setTextColor(60, 60, 60);
+    if (Array.isArray(mergedSchemes) && mergedSchemes.length > 0) {
+      mergedSchemes.forEach((scheme) => {
+        const schemeName = scheme.name;
+        const eligible = Number(scheme.eligible || 0);
+        const applied = Number(scheme.applied || 0);
+        const approved = Number(scheme.approved || 0);
+        const rejected = Number(scheme.rejected || 0);
+        const benefited = Number(scheme.benefited || 0);
+        const gap = Number(scheme.gap || 0);
+
+        if (y > 240) {
+          doc.addPage();
+          y = 15;
+        }
+
+        doc.text(`${schemeName}`, 20, y);
+        y += 5;
+        doc.setFontSize(9);
+        doc.text(
+          `Eligible: ${eligible} | Applied: ${applied} | Approved: ${approved} | Rejected: ${rejected} | Benefited: ${benefited} | Gap: ${gap}`,
+          25,
+          y
+        );
+        y += 5;
+        doc.setFontSize(10);
+      });
+    }
+    y += 6;
+
+    // === SCHEME COVERAGE PERCENTAGE ===
+    doc.setFontSize(13);
+    doc.setTextColor(40, 40, 40);
+    doc.text("Scheme Coverage Overview", 20, y);
+    y += 8;
+
+    doc.setFontSize(11);
+    doc.setTextColor(60, 60, 60);
+    if (Array.isArray(mergedSchemes) && mergedSchemes.length > 0) {
+      mergedSchemes.forEach((scheme) => {
+        const schemeName = scheme.name;
+        const eligible = Number(scheme.eligible || 0);
+        const benefited = Number(scheme.benefited || 0);
+        const coverage = eligible > 0 ? Math.round((benefited / eligible) * 100) : 0;
+
+        if (y > 270) {
+          doc.addPage();
+          y = 15;
+        }
+
+        doc.text(`${schemeName}: ${coverage}%`, 20, y);
+        y += 6;
+      });
+    }
+
+    // === MAP SNAPSHOT ===
+    try {
+      const mapElement = document.querySelector(".leaflet-container");
+      if (mapElement && mapMode.value === "2d") {
+        console.log("[downloadVillageReport] Capturing 2D map...");
+        doc.addPage();
+        doc.setFontSize(13);
+        doc.setTextColor(40, 40, 40);
+        doc.text("Village Map Overview", 20, 20);
+
+        const canvas = await html2canvas(mapElement, { allowTaint: true, useCORS: true });
+        const imgData = canvas.toDataURL("image/png");
+        const imgWidth = 180;
+        const imgHeight = (canvas.height * imgWidth) / canvas.width;
+        doc.addImage(imgData, "PNG", 15, 35, imgWidth, Math.min(imgHeight, 240));
+      }
+    } catch (mapError) {
+      console.warn("[downloadVillageReport] Map capture skipped:", mapError);
+    }
+
+    // === SAVE PDF ===
+    const filename = `${villageName.replace(/\s+/g, "_")}_Report_${new Date().getTime()}.pdf`;
+    doc.save(filename);
+    console.log(`[downloadVillageReport] PDF saved as: ${filename}`);
+  } catch (error) {
+    console.error("[downloadVillageReport] Error generating PDF:", error);
+    alert("Error generating report. Please check console for details.");
+  }
+}
+
 onMounted(async () => {
   initializeTheme();
 
@@ -3104,6 +3323,7 @@ onMounted(async () => {
     navigationHelpButton: false,
     homeButton: false,
     geocoder: false,
+    showRenderLoopErrors: false,
     terrain: Cesium.Terrain.fromWorldTerrain()
   });
 
@@ -3118,9 +3338,17 @@ onMounted(async () => {
     if (isDataCloneError(error)) {
       console.warn("Cesium DataCloneError recovered:", error);
       recoverCesiumRenderFromCloneError(error);
+      viewer.useDefaultRenderLoop = true;
+      if (viewer.scene) {
+        viewer.scene.requestRender();
+      }
       return;
     }
     console.error("Cesium render error:", error);
+    viewer.useDefaultRenderLoop = true;
+    if (viewer.scene) {
+      viewer.scene.requestRender();
+    }
   });
   
   // Prevent DataCloneError from stopping render loop on global errors.
@@ -4825,6 +5053,29 @@ function clearSolutionLayers() {
   background: var(--btn-reset-bg);
   border-color: var(--btn-reset-border);
   color: var(--btn-reset-text);
+}
+
+.btn.download-report {
+  background: #2c7be5;
+  color: white;
+  border: none;
+  border-radius: 6px;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  margin-left: 8px;
+  transition: background 0.2s ease;
+}
+
+.btn.download-report:hover:not(:disabled) {
+  background: #1a68d1;
+}
+
+.btn.download-report:disabled {
+  background: #a0aec0;
+  cursor: not-allowed;
+  opacity: 0.6;
 }
 
 .map-wrap {
