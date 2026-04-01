@@ -304,7 +304,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, toRaw, watch } from "vue";
+import { computed, nextTick, onMounted, ref, toRaw, watch } from "vue";
 import * as Cesium from "cesium";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
@@ -331,6 +331,7 @@ const markerHoverHandlerRef = ref(null);
 const mapMode = ref("3d");
 const themeMode = ref("light");
 const selectedScheme = ref(null);
+const is3DReady = ref(false);
 let schemeLayer = [];
 const villageTooltip = ref({
   visible: false,
@@ -1463,7 +1464,26 @@ watch(themeMode, (newTheme) => {
   localStorage.setItem("digital-twin-theme", newTheme);
 });
 
-watch(selectedScheme, () => {
+watch(selectedScheme, async (newScheme) => {
+  console.log(`[watch selectedScheme] New scheme: ${newScheme}, mapMode: ${mapMode.value}, is3DReady: ${is3DReady.value}`);
+  
+  if (!newScheme) {
+    console.log(`[watch selectedScheme] No scheme selected, clearing layer`);
+    renderSchemeLayer();
+    return;
+  }
+
+  // For 3D mode, ensure viewer is ready before rendering
+  if (mapMode.value === "3d") {
+    if (!is3DReady.value) {
+      console.log(`[watch selectedScheme] 3D not ready yet, waiting for viewer initialization...`);
+      await nextTick();
+      // Wait a bit more for Cesium to be fully ready
+      await new Promise(resolve => setTimeout(resolve, 300));
+      console.log(`[watch selectedScheme] 3D ready check after delay: ${is3DReady.value}`);
+    }
+  }
+  
   renderSchemeLayer();
 });
 
@@ -1651,12 +1671,15 @@ function clearSchemeLayer() {
 
 function getFilteredSchemeHouses() {
   if (!selectedSchemeId.value) {
+    console.log(`[getFilteredSchemeHouses] No scheme selected`);
     return [];
   }
 
   // === Merge survey data (eligibility) with house data (coordinates) ===
   const safeSurvey = JSON.parse(JSON.stringify(allSurveyData.value || []));
   const safeHouses = JSON.parse(JSON.stringify(allHouses.value || []));
+
+  console.log(`[getFilteredSchemeHouses] Input: safeSurvey=${safeSurvey.length}, safeHouses=${safeHouses.length}`);
 
   // Create lookup for coordinates by house_id
   const houseMap = {};
@@ -1697,13 +1720,19 @@ function getSafeSchemeHouses() {
 
 function add3DSchemeHighlight(house, color) {
   const viewer = viewerRef.value;
-  if (!viewer) {
+  console.log(`[add3DSchemeHighlight] ENTERED - viewer exists=${!!viewer}, is3DReady=${is3DReady.value}, house.lat=${house?.lat}, house.lng=${house?.lng}`);
+  
+  if (!viewer || !is3DReady.value) {
+    console.warn(`[add3DSchemeHighlight] ⚠️ Viewer NOT READY - viewer=${!!viewer}, is3DReady=${is3DReady.value}`);
     return;
   }
 
   const lng = Number(house?.lng);
   const lat = Number(house?.lat);
+  console.log(`[add3DSchemeHighlight] Parsed coords: lat=${lat}, lng=${lng}, isFinite=${Number.isFinite(lng) && Number.isFinite(lat)}`);
+  
   if (!Number.isFinite(lng) || !Number.isFinite(lat)) {
+    console.warn(`[add3DSchemeHighlight] Invalid coordinates: lat=${lat}, lng=${lng}`);
     return;
   }
 
@@ -1749,6 +1778,8 @@ function add3DSchemeHighlight(house, color) {
   if (roof) {
     schemeLayer.push(roof);
   }
+  
+  console.log(`[add3DSchemeHighlight] ✓ Created 3D entities at lat=${lat}, lng=${lng}, schemeLayer.length=${schemeLayer.length}`);
 }
 
 function add2DSchemeMarker(house, color) {
@@ -1772,36 +1803,64 @@ function add2DSchemeMarker(house, color) {
 }
 
 function renderSchemeLayer() {
+  console.log(`[renderSchemeLayer] CALLED schemeId=${selectedScheme.value}, mapMode=${mapMode.value}, is3DReady=${is3DReady.value}`);
+  
   clearSchemeLayer();
 
   if (!isVillageApplied.value || !selectedVillage.value) {
+    console.log(`[renderSchemeLayer] Early return: village not applied`);
     toggleFacilityVisibility(true);
     return;
   }
 
   if (selectedIssue.value) {
+    console.log(`[renderSchemeLayer] Early return: issue selected`);
     return;
   }
 
   const schemeId = selectedScheme.value;
   const config = schemeMap[schemeId];
+  
+  console.log(`[renderSchemeLayer] schemeId=${schemeId}, config exists=${!!config}`);
+  
   if (!schemeId || !config) {
+    console.log(`[renderSchemeLayer] Early return: no scheme or config`);
     toggleFacilityVisibility(true);
     return;
   }
+
+  // For 3D mode, ensure viewer is ready
+  if (mapMode.value === "3d" && !is3DReady.value) {
+    console.warn(`[renderSchemeLayer] ⚠️ Viewer not ready in 3D mode - aborting render`);
+    return;
+  }
+
+  console.log(`[renderSchemeLayer] All guards passed, proceeding with render...`);
+  console.log(`[renderSchemeLayer] mapMode=${mapMode.value}, viewerRef.value=${!!viewerRef.value}`);
+  console.log(`[renderSchemeLayer] allSurveyData.length=${allSurveyData.value.length}, allHouses.length=${allHouses.value.length}`);
 
   ensureSchemeDashboardDataLoaded();
 
   toggleFacilityVisibility(false);
 
   const safeHouses = getSafeSchemeHouses();
-  safeHouses.forEach((house) => {
+  console.log(`[renderSchemeLayer] Got ${safeHouses.length} safe houses to render`);
+  
+  if (safeHouses.length === 0) {
+    console.warn(`[renderSchemeLayer] ⚠️ NO HOUSES TO RENDER! scheme=${schemeId}`);
+  }
+  
+  safeHouses.forEach((house, index) => {
     if (mapMode.value === "3d") {
+      console.log(`[renderSchemeLayer] [${index+1}/${safeHouses.length}] Rendering 3D highlight for house at lat=${house.lat}, lng=${house.lng}`);
       add3DSchemeHighlight(house, config.color);
     } else {
+      console.log(`[renderSchemeLayer] [${index+1}/${safeHouses.length}] Rendering 2D marker for house at lat=${house.lat}, lng=${house.lng}`);
       add2DSchemeMarker(house, config.color);
     }
   });
+  
+  console.log(`[renderSchemeLayer] ✓ COMPLETE - rendered ${safeHouses.length} entities in ${mapMode.value} mode`);
 }
 
 function getPriorityClass(level) {
@@ -2865,10 +2924,13 @@ async function fetchHouses(village) {
     return;
   }
 
+  console.log(`[fetchHouses] Fetching for village: ${villageName}`);
   try {
     const response = await fetch(`http://localhost:8080/api/houses?village=${encodeURIComponent(villageName)}`);
     const payload = await response.json();
     const houses = Array.isArray(payload?.houses) ? payload.houses : [];
+
+    console.log(`[fetchHouses] API returned ${houses.length} houses`);
 
     // Separate survey fields (eligibility) from house fields (coordinates)
     const surveyData = houses.map((h) => ({
@@ -2891,6 +2953,8 @@ async function fetchHouses(village) {
 
     allSurveyData.value = JSON.parse(JSON.stringify(surveyData));
     allHouses.value = JSON.parse(JSON.stringify(houseCoords));
+    
+    console.log(`[fetchHouses] ✓ Loaded: surveyData=${surveyData.length}, houseCoords=${houseCoords.length}`);
   } catch (error) {
     console.error("Failed to fetch house data:", error);
     allHouses.value = [];
@@ -3045,6 +3109,8 @@ onMounted(async () => {
 
   viewerRef.value = viewer;
   cesiumViewer = viewer;
+  is3DReady.value = true;
+  console.log("[onMounted] 3D viewer initialized - is3DReady set to true");
   
   // Add Cesium error handling
   Cesium.Ion.defaultAccessToken = Cesium.Ion.defaultAccessToken || "";
