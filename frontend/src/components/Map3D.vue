@@ -3,75 +3,67 @@
     <header class="page-header">
       <h1>Village Digital Twin</h1>
       <div class="top-bar card-panel">
-        <div class="filter-item">
-          <label for="districtSelect">District</label>
-          <select id="districtSelect" v-model="selectedDistrictKey" @change="onDistrictChange">
-            <option value="">Select District</option>
-            <option v-for="district in districtOptions" :key="district.key" :value="district.key">
-              {{ district.label }}
-            </option>
-          </select>
+        <div class="filters-left">
+          <div class="filter-item">
+            <label for="districtSelect">District</label>
+            <select id="districtSelect" v-model="selectedDistrictKey" @change="onDistrictChange">
+              <option value="">Select District</option>
+              <option v-for="district in districtOptions" :key="district.key" :value="district.key">
+                {{ district.label }}
+              </option>
+            </select>
+          </div>
+
+          <div class="filter-item">
+            <label for="talukaSelect">Taluka</label>
+            <select id="talukaSelect" v-model="selectedTalukaKey" @change="onTalukaChange" :disabled="!selectedDistrictKey">
+              <option value="">Select Taluka</option>
+              <option v-for="taluka in talukaOptions" :key="taluka.key" :value="taluka.key">
+                {{ taluka.label }}
+              </option>
+            </select>
+          </div>
+
+          <div class="filter-item">
+            <label for="gpSelect">Grampanchayat</label>
+            <select id="gpSelect" v-model="selectedGpKey" @change="onGpChange" :disabled="!selectedTalukaKey">
+              <option value="">Select Grampanchayat</option>
+              <option v-for="gp in gpOptions" :key="gp.key" :value="gp.key">
+                {{ gp.label }}
+              </option>
+            </select>
+          </div>
+
+          <div class="filter-item">
+            <label for="villageSelect">Village</label>
+            <select id="villageSelect" v-model="selectedVillageKey" :disabled="!selectedGpKey">
+              <option value="">Select Village</option>
+              <option v-for="village in villageOptions" :key="village.key" :value="village.key">
+                {{ village.label }}
+              </option>
+            </select>
+          </div>
+
+          <div class="filter-actions">
+            <button class="btn apply" :disabled="!canApply" @click="applyFilters">Apply</button>
+            <button class="btn reset" @click="resetView">Reset</button>
+          </div>
         </div>
 
-        <div class="filter-item">
-          <label for="talukaSelect">Taluka</label>
-          <select id="talukaSelect" v-model="selectedTalukaKey" @change="onTalukaChange" :disabled="!selectedDistrictKey">
-            <option value="">Select Taluka</option>
-            <option v-for="taluka in talukaOptions" :key="taluka.key" :value="taluka.key">
-              {{ taluka.label }}
-            </option>
-          </select>
-        </div>
-
-        <div class="filter-item">
-          <label for="gpSelect">Grampanchayat</label>
-          <select id="gpSelect" v-model="selectedGpKey" @change="onGpChange" :disabled="!selectedTalukaKey">
-            <option value="">Select Grampanchayat</option>
-            <option v-for="gp in gpOptions" :key="gp.key" :value="gp.key">
-              {{ gp.label }}
-            </option>
-          </select>
-        </div>
-
-        <div class="filter-item">
-          <label for="villageSelect">Village</label>
-          <select id="villageSelect" v-model="selectedVillageKey" :disabled="!selectedGpKey">
-            <option value="">Select Village</option>
-            <option v-for="village in villageOptions" :key="village.key" :value="village.key">
-              {{ village.label }}
-            </option>
-          </select>
-        </div>
-
-        <div class="filter-actions">
-          <button class="btn apply" :disabled="!canApply" @click="applyFilters">Apply</button>
-          <button class="btn reset" @click="resetView">Reset</button>
+        <div class="secondary-actions">
           <button class="btn download-report" @click="downloadVillageReport" :disabled="!isVillageApplied">
             Download Report
           </button>
-          <button class="btn theme-toggle" @click="toggleTheme">
-            {{ themeMode === "light" ? "Dark Mode" : "Light Mode" }}
+          <button class="theme-switch" @click="toggleTheme" :class="{ active: themeMode === 'dark' }" aria-label="Toggle theme">
+            <span class="theme-track">
+              <span class="theme-knob"></span>
+            </span>
           </button>
-          <div class="map-toggle">
-            <button
-              class="btn toggle"
-              @click="switchMap('3d')"
-              :class="{ active: mapMode === '3d' }"
-            >
-              3D View
-            </button>
-            <button
-              class="btn toggle"
-              @click="switchMap('2d')"
-              :class="{ active: mapMode === '2d' }"
-            >
-              2D View
-            </button>
-          </div>
         </div>
       </div>
     </header>
 
+    <section class="dashboard-grid">
     <aside class="left-panel card-panel">
       <h2>Village Issues Alerts</h2>
       <p class="panel-subtitle">Click an issue to highlight affected areas.</p>
@@ -118,6 +110,26 @@
     <main class="map-wrap card-panel">
       <div class="map-header">
         <h3>{{ mapHeaderTitle }}</h3>
+        <div class="map-view-toggle map-toggle-fixed">
+          <button
+            type="button"
+            class="map-view-btn"
+            @click="switchMap('2d')"
+            :disabled="mapMode === '2d'"
+            :class="{ active: mapMode === '2d' }"
+          >
+            2D View
+          </button>
+          <button
+            type="button"
+            class="map-view-btn"
+            @click="switchMap('3d')"
+            :disabled="mapMode === '3d'"
+            :class="{ active: mapMode === '3d' }"
+          >
+            3D View
+          </button>
+        </div>
       </div>
       <div id="cesiumContainer"></div>
       <div id="osmContainer"></div>
@@ -170,7 +182,8 @@
     <aside class="right-panel card-panel">
       <!-- VILLAGE SUMMARY (default when no issue selected) -->
       <template v-if="isVillageApplied && !selectedIssue">
-        <h2>Village Summary – {{ villageSummary.name }}</h2>
+        <h2>Village Summary</h2>
+        <p class="panel-subtitle summary-village-name">{{ villageSummary.name }}</p>
         
         <div class="summary-card">
           <p class="summary-stat"><b>Total Houses:</b> {{ villageSummary.totalHouses }}</p>
@@ -179,11 +192,26 @@
         
         <div class="summary-card facilities-card">
           <p class="facilities-title"><b>Facilities Available:</b></p>
-          <p class="facility-item">School: {{ villageSummary.facilities.school }}</p>
-          <p class="facility-item">Anganwadi: {{ villageSummary.facilities.anganwadi }}</p>
-          <p class="facility-item">Hospital: {{ villageSummary.facilities.hospital }}</p>
-          <p class="facility-item">Water Tank: {{ villageSummary.facilities.water_tank }}</p>
-          <p class="facility-item">Mobile Tower: {{ villageSummary.facilities.mobile_tower }}</p>
+          <div class="facility-item">
+            <span class="facility-icon school"></span>
+            <span>School: {{ villageSummary.facilities.school }}</span>
+          </div>
+          <div class="facility-item">
+            <span class="facility-icon anganwadi"></span>
+            <span>Anganwadi: {{ villageSummary.facilities.anganwadi }}</span>
+          </div>
+          <div class="facility-item">
+            <span class="facility-icon hospital"></span>
+            <span>Hospital: {{ villageSummary.facilities.hospital }}</span>
+          </div>
+          <div class="facility-item">
+            <span class="facility-icon water"></span>
+            <span>Water Tank: {{ villageSummary.facilities.water_tank }}</span>
+          </div>
+          <div class="facility-item">
+            <span class="facility-icon tower"></span>
+            <span>Mobile Tower: {{ villageSummary.facilities.mobile_tower }}</span>
+          </div>
         </div>
 
         <div class="summary-card scheme-card">
@@ -233,9 +261,14 @@
 
         <div class="summary-card scheme-coverage-card" v-if="schemeCoverage.length">
           <p class="facilities-title"><b>Scheme Coverage Status</b></p>
-          <div v-for="s in schemeCoverage" :key="s.id" class="coverage-row">
-            <span>{{ s.name }}</span>
-            <span>{{ getSchemeCoveragePercent(s) }}%</span>
+          <div v-for="s in schemeCoverage" :key="s.id" class="coverage-item">
+            <div class="coverage-row">
+              <span>{{ s.name }}</span>
+              <span>{{ getSchemeCoveragePercent(s) }}%</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" :style="{ width: `${getSchemeCoveragePercent(s)}%` }"></div>
+            </div>
           </div>
         </div>
       </template>
@@ -303,6 +336,7 @@
         </div>
       </template>
     </aside>
+    </section>
   </div>
 </template>
 
@@ -1487,12 +1521,25 @@ watch(themeMode, (newTheme) => {
 
 watch(selectedScheme, async (newScheme) => {
   console.log(`[watch selectedScheme] New scheme: ${newScheme}, mapMode: ${mapMode.value}, is3DReady: ${is3DReady.value}`);
+
+  ensureSchemeDashboardDataLoaded();
+
+  if (newScheme) {
+    selectedIssue.value = null;
+  }
   
   if (!newScheme) {
     console.log(`[watch selectedScheme] No scheme selected, clearing layer`);
-    renderSchemeLayer();
+    clearSchemeLayer();
+    if (!selectedIssue.value) {
+      toggleFacilityVisibility(true);
+      renderFacilities(facilitiesData.value);
+      renderFacilitiesOSM(facilitiesData.value);
+    }
     return;
   }
+
+  toggleFacilityVisibility(false);
 
   // For 3D mode, ensure viewer is ready before rendering
   if (mapMode.value === "3d") {
@@ -1504,16 +1551,54 @@ watch(selectedScheme, async (newScheme) => {
       console.log(`[watch selectedScheme] 3D ready check after delay: ${is3DReady.value}`);
     }
   }
-  
-  renderSchemeLayer();
+
+  await scheduleSchemeLayerRender();
 });
 
-watch(mapMode, () => {
-  renderSchemeLayer();
+watch(is3DReady, async (ready) => {
+  if (!ready || !selectedScheme.value) {
+    return;
+  }
+
+  await scheduleSchemeLayerRender();
 });
 
-watch(selectedIssue, () => {
-  renderSchemeLayer();
+watch([allHouses, allSurveyData], async () => {
+  if (!selectedScheme.value) {
+    return;
+  }
+
+  await scheduleSchemeLayerRender();
+});
+
+watch(mapMode, async () => {
+  if (selectedScheme.value) {
+    await scheduleSchemeLayerRender();
+    return;
+  }
+
+  if (selectedIssue.value) {
+    await renderIssueLayer();
+    return;
+  }
+
+  renderFacilities(facilitiesData.value);
+  renderFacilitiesOSM(facilitiesData.value);
+});
+
+watch(selectedIssue, async () => {
+  if (!selectedIssue.value) {
+    clearIssueLayer();
+    if (!selectedScheme.value) {
+      toggleFacilityVisibility(true);
+      renderFacilities(facilitiesData.value);
+      renderFacilitiesOSM(facilitiesData.value);
+    }
+    return;
+  }
+
+  selectedScheme.value = null;
+  await renderIssueLayer();
 });
 
 function formatMeters(value) {
@@ -1688,6 +1773,17 @@ function clearSchemeLayer() {
   if (osmSchemeLayer) {
     osmSchemeLayer.clearLayers();
   }
+}
+
+function clearIssueLayer() {
+  if (viewerRef.value) {
+    viewerRef.value.entities.values
+      .filter((entity) => entity.name === "issue-house-walls" || entity.name === "issue-house-roof" || entity.name === "issue-house-marker" || entity.name === "issue-electricity-marker")
+      .forEach((entity) => viewerRef.value.entities.remove(entity));
+  }
+
+  clearOSMIssueMarkers();
+  clearSolutionLayers();
 }
 
 function getFilteredSchemeHouses() {
@@ -1882,6 +1978,20 @@ function renderSchemeLayer() {
   });
   
   console.log(`[renderSchemeLayer] ✓ COMPLETE - rendered ${safeHouses.length} entities in ${mapMode.value} mode`);
+}
+
+async function scheduleSchemeLayerRender() {
+  if (!selectedScheme.value) {
+    return;
+  }
+
+  if (!Array.isArray(allHouses.value) || !Array.isArray(allSurveyData.value) || !allHouses.value.length || !allSurveyData.value.length) {
+    return;
+  }
+
+  await nextTick();
+  await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  renderSchemeLayer();
 }
 
 function getPriorityClass(level) {
@@ -2317,11 +2427,27 @@ function switchMap(mode) {
     }
   }
 
-  if (isVillageApplied.value && selectedVillage.value) {
-    renderVillageBoundary(selectedVillage.value);
-  }
+  void nextTick(async () => {
+    if (isVillageApplied.value && selectedVillage.value) {
+      renderVillageBoundary(selectedVillage.value);
+    }
 
-  renderSchemeLayer();
+    if (selectedScheme.value) {
+      toggleFacilityVisibility(false);
+      await scheduleSchemeLayerRender();
+      return;
+    }
+
+    if (selectedIssue.value) {
+      await renderIssueLayer();
+      return;
+    }
+
+    clearSchemeLayer();
+    toggleFacilityVisibility(true);
+    renderFacilities(facilitiesData.value);
+    renderFacilitiesOSM(facilitiesData.value);
+  });
 }
 
 function initOSM() {
@@ -2342,6 +2468,10 @@ function initOSM() {
   osmIssueLayer = L.layerGroup().addTo(osmMap);
   osmFacilityLayer = L.layerGroup().addTo(osmMap);
   osmSchemeLayer = L.layerGroup().addTo(osmMap);
+
+  if (selectedScheme.value) {
+    void scheduleSchemeLayerRender();
+  }
 }
 
 function getFacilityEmojiForType(type) {
@@ -2505,6 +2635,25 @@ function highlightIssue(issueName, areas) {
       duration: 1
     });
   }
+}
+
+async function renderIssueLayer() {
+  if (!selectedIssue.value) {
+    clearIssueLayer();
+    clearSchemeLayer();
+    toggleFacilityVisibility(true);
+    renderFacilities(facilitiesData.value);
+    renderFacilitiesOSM(facilitiesData.value);
+    return;
+  }
+
+  clearSchemeLayer();
+  toggleFacilityVisibility(false);
+  clearIssueLayer();
+
+  await nextTick();
+  highlightIssue(selectedIssue.value);
+  await loadAndRenderSolution(selectedIssue.value);
 }
 
 function issueColor(issue) {
@@ -2851,26 +3000,7 @@ function selectIssue(issue) {
     return;
   }
   selectedIssue.value = issue;
-  highlightIssue(issue);
-
-  if (issue === "No Electricity Access" || issue === "Low Drinking Water Coverage" || issue === "Low Toilet Coverage" || issue === "Hospital Access Gap" || issue === "Poor Wastewater Management" || issue === "Anganwadi Gap") {
-    // Hide facility markers when an issue is selected
-    clearFacilityShapes();
-    clearOSMFacilityMarkers();
-    // Load and render solution for this issue
-    loadAndRenderSolution(issue);
-  } else if (issue) {
-    clearSolutionLayers();
-    currentSolution.value = null;
-  } else {
-    // Restore facility markers when no issue is selected
-    renderFacilities(facilitiesData.value);
-    renderFacilitiesOSM(facilitiesData.value);
-    clearSolutionLayers();
-    currentSolution.value = null;
-  }
-
-  renderSchemeLayer();
+  selectedScheme.value = null;
 }
 
 async function fetchSchemeCoverage(village) {
@@ -2976,6 +3106,10 @@ async function fetchHouses(village) {
     allHouses.value = JSON.parse(JSON.stringify(houseCoords));
     
     console.log(`[fetchHouses] ✓ Loaded: surveyData=${surveyData.length}, houseCoords=${houseCoords.length}`);
+
+    if (selectedScheme.value && isVillageApplied.value) {
+      void scheduleSchemeLayerRender();
+    }
   } catch (error) {
     console.error("Failed to fetch house data:", error);
     allHouses.value = [];
@@ -3078,10 +3212,6 @@ function onGpChange() {
 function resetView() {
   selectedIssue.value = null;
   selectedScheme.value = null;
-  schemeCoverage.value = [];
-  schemeStatusDetails.value = [];
-  allHouses.value = [];
-  allSurveyData.value = [];
   selectedArea.value = null;
   currentSolution.value = null;
   hideVillageTooltip();
@@ -3093,6 +3223,7 @@ function resetView() {
   clearOSMIssueMarkers();
   clearOSMFacilityMarkers();
   clearOSMVillageMarker();
+  clearIssueLayer();
   clearSolutionLayers();
   clearSchemeLayer();
   toggleFacilityVisibility(true);
@@ -3104,7 +3235,6 @@ function resetView() {
     addVillageMarkerOSM(selectedVillage.value);
     renderFacilities(facilitiesData.value);
     renderFacilitiesOSM(facilitiesData.value);
-    renderSchemeLayer();
     flyToVillage();
     return;
   }
@@ -3252,8 +3382,18 @@ async function downloadVillageReport() {
     y = doc.lastAutoTable.finalY + 10;
 
     // === MAP SNAPSHOT (optional) ===
+    const previousMode = mapMode.value;
     try {
-      const mapElement = document.querySelector(".leaflet-container");
+      if (previousMode === "3d") {
+        mapMode.value = "2d";
+        await nextTick();
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+
+      await nextTick();
+      await new Promise((resolve) => setTimeout(resolve, 700));
+
+      const mapElement = document.querySelector("#osmContainer") || document.querySelector(".leaflet-container");
       if (mapElement) {
         console.log("[downloadVillageReport] Capturing map snapshot...");
         doc.addPage();
@@ -3272,8 +3412,18 @@ async function downloadVillageReport() {
         const imgHeight = (canvas.height * imgWidth) / canvas.width;
         doc.addImage(imgData, "PNG", 15, 30, imgWidth, Math.min(imgHeight, 240));
       }
+
+      if (previousMode !== mapMode.value) {
+        mapMode.value = previousMode;
+        await nextTick();
+      }
     } catch (mapError) {
       console.warn("[downloadVillageReport] Map capture skipped:", mapError);
+    } finally {
+      if (mapMode.value !== previousMode) {
+        mapMode.value = previousMode;
+        await nextTick();
+      }
     }
 
     // === SAVE PDF ===
@@ -4815,13 +4965,13 @@ function clearSolutionLayers() {
 
 <style scoped>
 .layout-root {
-  --bg-grad-start: #f2f5f8;
-  --bg-grad-end: #e8edf3;
+  --bg-grad-start: #f8f9fa;
+  --bg-grad-end: #eef2f6;
   --text-primary: #1b2a39;
   --title-color: #22384a;
-  --panel-bg: rgba(255, 255, 255, 0.82);
-  --panel-border: rgba(222, 232, 241, 0.9);
-  --panel-shadow: rgba(25, 56, 82, 0.14);
+  --panel-bg: #ffffff;
+  --panel-border: #e9ecef;
+  --panel-shadow: rgba(0, 0, 0, 0.05);
   --label-color: #4a6278;
   --select-bg: #f8fbff;
   --select-border: #d6e1ea;
@@ -4906,26 +5056,31 @@ function clearSolutionLayers() {
 
 .layout-root {
   position: relative;
-  width: 100vw;
+  width: 100%;
+  max-width: 100%;
   height: 100vh;
+  min-height: 100vh;
+  padding: 16px;
   background: linear-gradient(180deg, var(--bg-grad-start) 0%, var(--bg-grad-end) 100%);
   color: var(--text-primary);
   font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  font-size: 14px;
 }
 
 .page-header {
-  position: absolute;
-  top: 12px;
-  left: 16px;
-  right: 16px;
+  position: relative;
   z-index: 22;
 }
 
 .page-header h1 {
-  margin: 0 0 8px;
+  margin: 0 0 10px;
   text-align: center;
-  font-size: 28px;
+  font-size: 18px;
+  font-weight: 700;
   letter-spacing: 0.2px;
   color: var(--title-color);
 }
@@ -4933,20 +5088,35 @@ function clearSolutionLayers() {
 .card-panel {
   background: var(--panel-bg);
   border: 1px solid var(--panel-border);
-  border-radius: 16px;
-  box-shadow: 0 10px 30px var(--panel-shadow);
-  backdrop-filter: blur(10px);
+  border-radius: 10px;
+  box-shadow: 0 2px 8px var(--panel-shadow);
 }
 
 .top-bar {
   display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px;
+}
+
+.filters-left {
+  display: grid;
+  gap: 12px;
+  align-items: end;
+  grid-template-columns: repeat(4, minmax(140px, 1fr)) auto;
+  flex: 1;
+}
+
+.secondary-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
   gap: 10px;
-  padding: 10px;
 }
 
 .filter-item {
   min-width: 0;
-  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -4976,40 +5146,24 @@ function clearSolutionLayers() {
 
 .filter-actions {
   display: flex;
-  align-items: end;
+  align-items: center;
   gap: 8px;
-}
-
-.map-toggle {
-  display: flex;
-  gap: 8px;
-}
-
-.map-toggle .btn.toggle {
-  background: var(--btn-toggle-bg);
-  border-color: var(--btn-toggle-border);
-  color: var(--btn-toggle-text);
-  padding: 8px 12px;
-}
-
-.map-toggle .btn.toggle.active {
-  background: #2e7d32;
-  border-color: #2e7d32;
-  color: #ffffff;
 }
 
 .btn {
   border: 1px solid transparent;
-  border-radius: 10px;
-  padding: 10px 14px;
-  font-size: 13px;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-size: 14px;
   font-weight: 600;
   cursor: pointer;
 }
 
 .btn.apply {
-  background: #1d8f4a;
+  background: #2e7d32;
   color: #ffffff;
+  border-color: #2e7d32;
+  padding: 8px 18px;
 }
 
 .btn.apply:disabled {
@@ -5021,24 +5175,19 @@ function clearSolutionLayers() {
   background: var(--btn-reset-bg);
   border-color: var(--btn-reset-border);
   color: var(--btn-reset-text);
-}
-
-.btn.theme-toggle {
-  background: var(--btn-reset-bg);
-  border-color: var(--btn-reset-border);
-  color: var(--btn-reset-text);
+  font-size: 13px;
+  padding: 8px 12px;
 }
 
 .btn.download-report {
   background: #2c7be5;
   color: white;
-  border: none;
-  border-radius: 6px;
-  padding: 6px 12px;
-  font-size: 13px;
+  border: 1px solid #2c7be5;
+  border-radius: 8px;
+  padding: 8px 18px;
+  font-size: 14px;
   font-weight: 600;
   cursor: pointer;
-  margin-left: 8px;
   transition: background 0.2s ease;
 }
 
@@ -5048,18 +5197,56 @@ function clearSolutionLayers() {
 
 .btn.download-report:disabled {
   background: #a0aec0;
+  border-color: #a0aec0;
   cursor: not-allowed;
   opacity: 0.6;
 }
 
+.theme-switch {
+  border: 1px solid #cfd9e3;
+  background: #f1f3f5;
+  border-radius: 999px;
+  width: 52px;
+  height: 30px;
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.theme-track {
+  width: 100%;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+}
+
+.theme-knob {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #2c7be5;
+  transition: transform 0.2s ease;
+}
+
+.theme-switch.active .theme-knob {
+  transform: translateX(22px);
+  background: #1b2a39;
+}
+
+.dashboard-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 320px 1fr 340px;
+  gap: 16px;
+}
+
 .map-wrap {
-  position: absolute;
-  top: 126px;
-  left: 340px;
-  right: 340px;
-  bottom: 16px;
+  position: relative;
   z-index: 8;
   overflow: hidden;
+  border-radius: 12px;
 }
 
 .village-tooltip {
@@ -5108,26 +5295,67 @@ function clearSolutionLayers() {
 
 .map-header {
   position: absolute;
-  top: 10px;
+  top: 12px;
   left: 12px;
+  right: 12px;
   z-index: 10;
   background: var(--map-header-bg);
   border-radius: 10px;
   padding: 8px 12px;
   border: 1px solid var(--map-header-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
 
 .map-header h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.map-view-toggle,
+.map-toggle-fixed {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: flex;
+  gap: 8px;
+}
+
+.map-view-btn,
+.view-btn {
+  border: 1px solid #d7dce3;
+  background: #f1f3f5;
+  border-radius: 20px;
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #435a6f;
+  cursor: pointer;
+}
+
+.map-view-btn:disabled,
+.view-btn:disabled {
+  cursor: default;
+}
+
+.map-view-btn.active,
+.view-btn.active {
+  background: #dce3ea;
+  color: #1b2a39;
 }
 
 #cesiumContainer {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
 }
 
 #osmContainer {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   display: none;
@@ -5215,34 +5443,28 @@ function clearSolutionLayers() {
 
 .left-panel,
 .right-panel {
-  position: absolute;
-  top: 126px;
-  bottom: 16px;
-  width: 312px;
+  width: 100%;
   z-index: 12;
-  padding: 16px;
+  padding: 12px;
   overflow-y: auto;
-}
-
-.left-panel {
-  left: 16px;
-}
-
-.right-panel {
-  right: 16px;
 }
 
 .left-panel h2,
 .right-panel h2 {
-  margin: 0 0 10px;
-  font-size: 18px;
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 600;
   letter-spacing: 0.2px;
 }
 
 .panel-subtitle {
-  margin: 0 0 14px;
+  margin: 0 0 12px;
   color: var(--panel-subtitle);
-  font-size: 12px;
+  font-size: 13px;
+}
+
+.summary-village-name {
+  margin-top: -4px;
 }
 
 .priority-legend {
@@ -5260,8 +5482,8 @@ function clearSolutionLayers() {
 
 .issue-chip {
   width: 100%;
-  margin-bottom: 8px;
-  padding: 10px 12px;
+  margin-bottom: 10px;
+  padding: 12px;
   border: 1px solid var(--chip-border);
   border-radius: 10px;
   display: flex;
@@ -5306,12 +5528,12 @@ function clearSolutionLayers() {
 }
 
 .issue-priority-badge {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1;
-  padding: 3px 8px;
-  border-radius: 6px;
+  padding: 4px 10px;
+  border-radius: 12px;
   font-weight: 600;
-  min-width: 42px;
+  min-width: 50px;
   text-align: center;
 }
 
@@ -5474,7 +5696,7 @@ function clearSolutionLayers() {
 .summary-card {
   background: var(--scorecard-bg);
   border: 1px solid var(--scorecard-border);
-  border-radius: 12px;
+  border-radius: 10px;
   padding: 12px;
   margin-bottom: 12px;
 }
@@ -5496,12 +5718,40 @@ function clearSolutionLayers() {
 }
 
 .facility-item {
-  margin: 6px 0;
-  padding: 4px 8px;
+  margin: 8px 0;
+  padding: 2px 0;
   font-size: 13px;
   color: var(--text-primary);
-  background: var(--select-bg);
-  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.facility-icon {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.facility-icon.school {
+  background: #2c7be5;
+}
+
+.facility-icon.anganwadi {
+  background: #f59f00;
+}
+
+.facility-icon.hospital {
+  background: #ef4444;
+}
+
+.facility-icon.water {
+  background: #3b82f6;
+}
+
+.facility-icon.tower {
+  background: #1d4f91;
 }
 
 .scheme-card {
@@ -5560,12 +5810,29 @@ function clearSolutionLayers() {
   display: flex;
   justify-content: space-between;
   font-size: 13px;
-  margin-bottom: 4px;
+  margin-bottom: 6px;
   opacity: 0.85;
 }
 
-.coverage-row:last-child {
+.coverage-item {
+  margin-bottom: 10px;
+}
+
+.coverage-item:last-child {
   margin-bottom: 0;
+}
+
+.progress-track {
+  height: 6px;
+  background: #e9ecef;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  background: #2c7be5;
+  border-radius: 6px;
 }
 
 .analysis-card {
@@ -5692,100 +5959,76 @@ function clearSolutionLayers() {
 }
 
 @media (max-width: 1024px) {
+  .layout-root {
+    height: auto;
+    min-height: 100vh;
+    overflow: auto;
+  }
+
   .top-bar {
-    flex-wrap: wrap;
+    flex-direction: column;
+    align-items: stretch;
   }
 
-  .page-header h1 {
-    font-size: 24px;
-  }
-
-  .filter-item {
-    flex: 1 1 calc(50% - 8px);
+  .filters-left {
+    grid-template-columns: repeat(2, minmax(140px, 1fr));
   }
 
   .filter-actions {
-    flex: 1 1 100%;
+    grid-column: span 2;
+  }
+
+  .secondary-actions {
     justify-content: flex-end;
   }
 
-  .map-toggle {
-    width: 100%;
-    justify-content: flex-end;
+  .dashboard-grid {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 55vh auto;
   }
 
   .map-wrap {
-    left: 16px;
-    right: 16px;
-    top: 248px;
-    bottom: 316px;
+    min-height: 55vh;
   }
 
   .left-panel,
   .right-panel {
-    width: calc(50% - 24px);
-    top: auto;
-    bottom: 16px;
-    height: 280px;
+    max-height: 42vh;
   }
 }
 
 @media (max-width: 860px) {
-  .top-bar {
-    padding: 8px;
+  .layout-root {
+    padding: 10px;
   }
 
-  .page-header {
-    left: 10px;
-    right: 10px;
-  }
-
-  .page-header h1 {
-    font-size: 21px;
-  }
-
-  .filter-item {
-    flex: 1 1 100%;
+  .filters-left {
+    grid-template-columns: 1fr;
   }
 
   .filter-actions {
-    justify-content: stretch;
-    flex-wrap: wrap;
+    grid-column: span 1;
+    justify-content: flex-start;
   }
 
-  .filter-actions .btn {
-    flex: 1;
+  .secondary-actions {
+    justify-content: flex-start;
   }
 
-  .map-toggle {
+  .map-header {
+    gap: 8px;
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .map-view-toggle {
     width: 100%;
-  }
-
-  .map-toggle .btn.toggle {
-    flex: 1;
-  }
-
-  .map-wrap {
-    top: 488px;
-    left: 10px;
-    right: 10px;
-    bottom: 312px;
+    justify-content: flex-start;
   }
 
   .left-panel,
   .right-panel {
-    width: calc(100% - 20px);
-    left: 10px;
-    right: 10px;
-    max-height: 136px;
-  }
-
-  .left-panel {
-    bottom: 156px;
-  }
-
-  .right-panel {
-    bottom: 10px;
+    max-height: none;
   }
 }
 </style>
