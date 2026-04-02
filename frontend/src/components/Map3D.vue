@@ -312,6 +312,7 @@ import * as Cesium from "cesium";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import jsPDF from "jspdf";
+import autoTable from "jspdf-autotable";
 import html2canvas from "html2canvas";
 
 const selectedArea = ref(null);
@@ -3134,18 +3135,12 @@ async function downloadVillageReport() {
         approved: Number(status?.approved || 0),
         rejected: Number(status?.rejected || 0),
         benefited,
-        gap: Math.max(0, eligible - benefited)
+        gap: Math.max(0, eligible - benefited),
+        coverage: eligible > 0 ? Math.round((benefited / eligible) * 100) : 0
       };
     });
     const issues = JSON.parse(JSON.stringify(issueSummaries.value || []));
     const facilitiesRaw = JSON.parse(JSON.stringify(facilityCounts.value || {}));
-    const facilityList = [
-      { name: "School", count: Number(facilitiesRaw.school || 0) },
-      { name: "Anganwadi", count: Number(facilitiesRaw.anganwadi || 0) },
-      { name: "Hospital", count: Number(facilitiesRaw.hospital || 0) },
-      { name: "Water Tank", count: Number(facilitiesRaw.waterTank ?? facilitiesRaw.water_tank ?? 0) },
-      { name: "Mobile Tower", count: Number(facilitiesRaw.mobileTower ?? facilitiesRaw.mobile_tower ?? 0) }
-    ];
 
     console.log("[downloadVillageReport] Starting PDF generation...");
 
@@ -3153,157 +3148,136 @@ async function downloadVillageReport() {
     const doc = new jsPDF("p", "mm", "a4");
     let y = 15;
 
-    // === TITLE ===
+    // === TITLE (centered) ===
     doc.setFontSize(18);
     doc.setTextColor(30, 60, 100);
-    doc.text("Village Development Report", 20, y);
-    y += 10;
+    doc.text("Village Development Report", 105, y, { align: "center" });
+    y += 12;
 
-    // === BASIC INFORMATION ===
-    doc.setFontSize(13);
-    doc.setTextColor(40, 40, 40);
-    doc.text("Basic Information", 20, y);
-    y += 8;
-
+    // === BASIC INFO (horizontal layout) ===
     doc.setFontSize(11);
     doc.setTextColor(60, 60, 60);
     const villageName = village.name || "Village";
-    const totalHouses = village.totalHouses || 0;
+    const totalHouses = village.totalHouses ?? village.total_houses ?? 0;
     const population = village.population || 0;
-    const reportDate = new Date().toLocaleDateString();
+    const today = new Date();
+    const reportDate = today.getDate().toString().padStart(2, "0") + "/" +
+      (today.getMonth() + 1).toString().padStart(2, "0") + "/" +
+      today.getFullYear();
+    const district = selectedDistrict.value?.label || village.district || "";
+    const state = village.state || "Maharashtra";
 
-    doc.text(`Village Name: ${villageName}`, 20, y);
+    doc.text(`Village Name: ${villageName}`, 15, y);
+    doc.text(`District: ${district}`, 100, y);
     y += 6;
-    doc.text(`Total Houses: ${totalHouses}`, 20, y);
+    doc.text(`State: ${state}`, 15, y);
+    doc.text(`Report Date: ${reportDate}`, 100, y);
     y += 6;
-    doc.text(`Population: ${population}`, 20, y);
-    y += 6;
-    doc.text(`Report Date: ${reportDate}`, 20, y);
-    y += 10;
+    doc.text(`Population: ${population}`, 15, y);
+    doc.text(`Total Houses: ${totalHouses}`, 100, y);
+    y += 12;
 
-    // === FACILITIES ===
+    // === FACILITIES (table row) ===
     doc.setFontSize(13);
     doc.setTextColor(40, 40, 40);
-    doc.text("Facilities Available", 20, y);
-    y += 8;
-
-    doc.setFontSize(11);
-    doc.setTextColor(60, 60, 60);
-    facilityList.forEach((facility) => {
-      doc.text(`${facility.name}: ${facility.count}`, 20, y);
-      y += 6;
+    doc.text("Facilities Available", 15, y);
+    autoTable(doc, {
+      startY: y + 2,
+      head: [["School", "Anganwadi", "Hospital", "Water Tank", "Mobile Tower"]],
+      body: [[
+        Number(facilitiesRaw.school || 0),
+        Number(facilitiesRaw.anganwadi || 0),
+        Number(facilitiesRaw.hospital || 0),
+        Number(facilitiesRaw.waterTank ?? facilitiesRaw.water_tank ?? 0),
+        Number(facilitiesRaw.mobileTower ?? facilitiesRaw.mobile_tower ?? 0)
+      ]],
+      theme: "grid",
+      styles: { fontSize: 10 }
     });
-    y += 6;
+    y = doc.lastAutoTable.finalY + 10;
 
-    // === VILLAGE ISSUES ===
+    // === KEY ISSUES SUMMARY (table) ===
     doc.setFontSize(13);
     doc.setTextColor(40, 40, 40);
-    doc.text("Village Issues Summary", 20, y);
-    y += 8;
+    doc.text("Key Issues Summary", 15, y);
 
-    doc.setFontSize(11);
-    doc.setTextColor(60, 60, 60);
-    if (Array.isArray(issues) && issues.length > 0) {
-      issues.forEach((issueItem) => {
-        const issueName = String(issueItem.issue ?? issueItem.issue_name ?? issueItem.name ?? "").trim();
-        const count = Number(issueItem.count ?? issueItem.households ?? issueItem.affected_houses ?? 0);
-        doc.text(`${issueName || "Unknown Issue"}: ${count} houses`, 20, y);
-        y += 6;
-        if (y > 270) {
-          doc.addPage();
-          y = 15;
-        }
-      });
-    } else {
-      doc.text("No issues reported", 20, y);
-      y += 6;
-    }
-    y += 6;
+    autoTable(doc, {
+      startY: y + 3,
+      head: [["Issue", "Houses Affected"]],
+      body: (Array.isArray(issues) && issues.length > 0)
+        ? issues.map((issueItem) => {
+            const issueName = String(issueItem.issue ?? issueItem.issue_name ?? issueItem.name ?? "Unknown Issue").trim();
+            const count = Number(issueItem.count ?? issueItem.households ?? issueItem.affected_houses ?? 0);
+            return [issueName || "Unknown Issue", count];
+          })
+        : [["No issues reported", 0]],
+      theme: "grid",
+      styles: { fontSize: 10 }
+    });
+    y = doc.lastAutoTable.finalY + 10;
 
-    // === SCHEME ELIGIBILITY ===
+    // === SCHEME ELIGIBILITY OVERVIEW (table) ===
     doc.setFontSize(13);
     doc.setTextColor(40, 40, 40);
-    doc.text("Scheme Eligibility Overview", 20, y);
-    y += 8;
+    doc.text("Scheme Eligibility Overview", 15, y);
 
-    doc.setFontSize(10);
-    doc.setTextColor(60, 60, 60);
-    if (Array.isArray(mergedSchemes) && mergedSchemes.length > 0) {
-      mergedSchemes.forEach((scheme) => {
-        const schemeName = scheme.name;
-        const eligible = Number(scheme.eligible || 0);
-        const applied = Number(scheme.applied || 0);
-        const approved = Number(scheme.approved || 0);
-        const rejected = Number(scheme.rejected || 0);
-        const benefited = Number(scheme.benefited || 0);
-        const gap = Number(scheme.gap || 0);
+    autoTable(doc, {
+      startY: y + 3,
+      head: [["Scheme", "Eligible", "Applied", "Approved", "Benefited", "Gap"]],
+      body: mergedSchemes.map((s) => [
+        String(s.name),
+        Number(s.eligible || 0),
+        Number(s.applied || 0),
+        Number(s.approved || 0),
+        Number(s.benefited || 0),
+        Number(s.gap || 0)
+      ]),
+      theme: "grid",
+      styles: { fontSize: 9 }
+    });
+    y = doc.lastAutoTable.finalY + 10;
 
-        if (y > 240) {
-          doc.addPage();
-          y = 15;
-        }
-
-        doc.text(`${schemeName}`, 20, y);
-        y += 5;
-        doc.setFontSize(9);
-        doc.text(
-          `Eligible: ${eligible} | Applied: ${applied} | Approved: ${approved} | Rejected: ${rejected} | Benefited: ${benefited} | Gap: ${gap}`,
-          25,
-          y
-        );
-        y += 5;
-        doc.setFontSize(10);
-      });
-    }
-    y += 6;
-
-    // === SCHEME COVERAGE PERCENTAGE ===
+    // === SCHEME COVERAGE OVERVIEW (table) ===
     doc.setFontSize(13);
     doc.setTextColor(40, 40, 40);
-    doc.text("Scheme Coverage Overview", 20, y);
-    y += 8;
+    doc.text("Scheme Coverage Overview", 15, y);
 
-    doc.setFontSize(11);
-    doc.setTextColor(60, 60, 60);
-    if (Array.isArray(mergedSchemes) && mergedSchemes.length > 0) {
-      mergedSchemes.forEach((scheme) => {
-        const schemeName = scheme.name;
-        const eligible = Number(scheme.eligible || 0);
-        const benefited = Number(scheme.benefited || 0);
-        const coverage = eligible > 0 ? Math.round((benefited / eligible) * 100) : 0;
+    autoTable(doc, {
+      startY: y + 3,
+      head: [["Scheme", "Coverage %"]],
+      body: mergedSchemes.map((s) => [String(s.name), `${Number(s.coverage || 0)}%`]),
+      theme: "grid",
+      styles: { fontSize: 10 }
+    });
+    y = doc.lastAutoTable.finalY + 10;
 
-        if (y > 270) {
-          doc.addPage();
-          y = 15;
-        }
-
-        doc.text(`${schemeName}: ${coverage}%`, 20, y);
-        y += 6;
-      });
-    }
-
-    // === MAP SNAPSHOT ===
+    // === MAP SNAPSHOT (optional) ===
     try {
       const mapElement = document.querySelector(".leaflet-container");
-      if (mapElement && mapMode.value === "2d") {
-        console.log("[downloadVillageReport] Capturing 2D map...");
+      if (mapElement) {
+        console.log("[downloadVillageReport] Capturing map snapshot...");
         doc.addPage();
-        doc.setFontSize(13);
+        doc.setFontSize(14);
         doc.setTextColor(40, 40, 40);
-        doc.text("Village Map Overview", 20, 20);
+        doc.text("Village Map Overview", 15, 20);
 
-        const canvas = await html2canvas(mapElement, { allowTaint: true, useCORS: true });
+        const canvas = await html2canvas(mapElement, {
+          allowTaint: true,
+          useCORS: true,
+          backgroundColor: "#ffffff",
+          scale: 1
+        });
         const imgData = canvas.toDataURL("image/png");
         const imgWidth = 180;
         const imgHeight = (canvas.height * imgWidth) / canvas.width;
-        doc.addImage(imgData, "PNG", 15, 35, imgWidth, Math.min(imgHeight, 240));
+        doc.addImage(imgData, "PNG", 15, 30, imgWidth, Math.min(imgHeight, 240));
       }
     } catch (mapError) {
       console.warn("[downloadVillageReport] Map capture skipped:", mapError);
     }
 
     // === SAVE PDF ===
-    const filename = `${villageName.replace(/\s+/g, "_")}_Report_${new Date().getTime()}.pdf`;
+    const filename = `${villageName}_Village_Report.pdf`;
     doc.save(filename);
     console.log(`[downloadVillageReport] PDF saved as: ${filename}`);
   } catch (error) {
