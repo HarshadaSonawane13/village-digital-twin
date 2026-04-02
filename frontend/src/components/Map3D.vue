@@ -65,6 +65,11 @@
 
     <section class="dashboard-grid">
     <aside class="left-panel card-panel">
+      <div class="back-container" v-if="isVillageApplied">
+        <button class="back-arrow" @click="handleBackNavigation">
+          ← Back
+        </button>
+      </div>
       <h2>Village Issues Alerts</h2>
       <p class="panel-subtitle">Click an issue to highlight affected areas.</p>
 
@@ -3003,6 +3008,31 @@ function selectIssue(issue) {
   selectedScheme.value = null;
 }
 
+function handleBackNavigation() {
+  if (selectedScheme.value) {
+    selectedScheme.value = null;
+    clearSchemeLayer();
+    toggleFacilityVisibility(true);
+    renderFacilities(facilitiesData.value);
+    renderFacilitiesOSM(facilitiesData.value);
+    return;
+  }
+
+  if (selectedIssue.value) {
+    selectedIssue.value = null;
+    clearIssueLayer();
+    clearSolutionLayers();
+    toggleFacilityVisibility(true);
+    renderFacilities(facilitiesData.value);
+    renderFacilitiesOSM(facilitiesData.value);
+    return;
+  }
+
+  if (mapMode.value === "3d") {
+    switchMap("2d");
+  }
+}
+
 async function fetchSchemeCoverage(village) {
   const villageName = String(village?.label || village || "")
     .split(" (")[0]
@@ -5455,6 +5485,26 @@ function clearSolutionLayers() {
   font-size: 15px;
   font-weight: 600;
   letter-spacing: 0.2px;
+}
+
+.back-container {
+  margin-bottom: 6px;
+}
+
+.back-arrow {
+  background: transparent;
+  border: none;
+  font-size: 14px;
+  color: #2563eb;
+  cursor: pointer;
+  padding: 4px 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.back-arrow:hover {
+  text-decoration: underline;
 }
 
 .panel-subtitle {
