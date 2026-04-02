@@ -193,6 +193,13 @@
         <div class="summary-card">
           <p class="summary-stat"><b>Total Houses:</b> {{ villageSummary.totalHouses }}</p>
           <p class="summary-stat"><b>Population:</b> {{ villageSummary.population }}</p>
+          <div class="summary-item">
+            <label>Development Score</label>
+            <span>
+              {{ developmentScore }}
+              <span class="score-badge">{{ developmentLevel }}</span>
+            </span>
+          </div>
         </div>
         
         <div class="summary-card facilities-card">
@@ -1308,6 +1315,40 @@ const villageSummary = computed(() => {
     population: getVillagePopulation() || 165,
     facilities: facilityCounts.value
   };
+});
+
+const developmentScore = computed(() => {
+  if (!Array.isArray(schemeCoverage.value) || !schemeCoverage.value.length) {
+    return 0;
+  }
+
+  const coverageMap = {};
+  schemeCoverage.value.forEach((scheme) => {
+    coverageMap[String(scheme?.id || "").trim().toLowerCase()] = getSchemeCoveragePercent(scheme);
+  });
+
+  const values = [
+    coverageMap.pmay || 0,
+    coverageMap.toilet || 0,
+    coverageMap.water || 0,
+    coverageMap.electricity || 0,
+    coverageMap.soakpit || 0
+  ];
+
+  const average = values.reduce((sum, value) => sum + value, 0) / values.length;
+  return Math.round(average);
+});
+
+const developmentLevel = computed(() => {
+  if (developmentScore.value < 40) {
+    return "Low";
+  }
+
+  if (developmentScore.value < 70) {
+    return "Medium";
+  }
+
+  return "High";
 });
 
 const issueAnalysis = computed(() => {
@@ -3320,6 +3361,8 @@ async function downloadVillageReport() {
     const villageName = village.name || "Village";
     const totalHouses = village.totalHouses ?? village.total_houses ?? 0;
     const population = village.population || 0;
+    const developmentScoreJson = JSON.parse(JSON.stringify(developmentScore.value));
+    const developmentLevelJson = JSON.parse(JSON.stringify(developmentLevel.value));
     const today = new Date();
     const reportDate = today.getDate().toString().padStart(2, "0") + "/" +
       (today.getMonth() + 1).toString().padStart(2, "0") + "/" +
@@ -3335,6 +3378,10 @@ async function downloadVillageReport() {
     y += 6;
     doc.text(`Population: ${population}`, 15, y);
     doc.text(`Total Houses: ${totalHouses}`, 100, y);
+    y += 12;
+
+    doc.text(`Development Score: ${developmentScoreJson}`, 15, y);
+    doc.text(`Development Level: ${developmentLevelJson}`, 100, y);
     y += 12;
 
     // === FACILITIES (table row) ===
@@ -5755,6 +5802,31 @@ function clearSolutionLayers() {
   margin: 8px 0;
   font-size: 14px;
   color: var(--text-primary);
+}
+
+.summary-item {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.summary-item label {
+  color: var(--label-color);
+  font-weight: 600;
+}
+
+.score-badge {
+  margin-left: 8px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #eef5ff;
+  color: #2563eb;
+  font-size: 12px;
+  font-weight: 700;
 }
 
 .facilities-card {
