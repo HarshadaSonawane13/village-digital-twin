@@ -403,9 +403,13 @@ let osmBoundaryLayer = null;
 let osmSchemeLayer = null;
 let cesiumSolutionLayer = null;
 let cesiumBoundaryEntity = null;
+let maharashtraGeoJSON = null;
+let maharashtraLayer2D = null;
+let maharashtraDataSource3D = null;
 let isRecoveringRenderError = false;
 let isSchemeCoverageLoading = false;
 let isSchemeStatusLoading = false;
+const MAHARASHTRA_GEOJSON_URL = "https://raw.githubusercontent.com/geohacker/india/master/state/india_state.geojson";
 
 const schemeMap = {
   pmay: {
@@ -620,6 +624,16 @@ const MAHARASHTRA_VIEW = {
   lng: 75.7139,
   lat: 19.7515,
   height: 850000
+};
+
+const MAHARASHTRA_CENTER = {
+  lat: 19.7515,
+  lng: 75.7139
+};
+const MAHARASHTRA_CAMERA_POSITION = {
+  lng: 75.7139,
+  lat: 19.7515,
+  height: 2500000
 };
 
 const GIROLA_BOUNDARY_2D = [
@@ -1628,6 +1642,10 @@ watch(mapMode, async () => {
     return;
   }
 
+  if (!isVillageApplied.value) {
+    await renderStateBoundary();
+  }
+
   renderFacilities(facilitiesData.value);
   renderFacilitiesOSM(facilitiesData.value);
 });
@@ -1645,6 +1663,18 @@ watch(selectedIssue, async () => {
 
   selectedScheme.value = null;
   await renderIssueLayer();
+});
+
+watch(selectedVillage, async (newVillage) => {
+  if (!newVillage || !isVillageApplied.value) {
+    await renderStateBoundary();
+  }
+});
+
+watch(is3DReady, async (ready) => {
+  if (ready && !isVillageApplied.value) {
+    await renderStateBoundary();
+  }
 });
 
 function formatMeters(value) {
@@ -2301,6 +2331,205 @@ function clearOSMVillageMarker() {
   }
 }
 
+function clearVillageMarkers() {
+  if (osmMap) {
+    clearOSMIssueMarkers();
+    clearOSMFacilityMarkers();
+    clearOSMVillageMarker();
+  }
+
+  const viewer = viewerRef.value;
+  if (!viewer) {
+    return;
+  }
+
+  viewer.entities.values
+    .filter((entity) => {
+      const entityType = entity?.properties?.entityType?.getValue?.();
+      return (
+        entity?.name === "issue-house-walls" ||
+        entity?.name === "issue-house-roof" ||
+        entity?.name === "issue-house-marker" ||
+        entity?.name === "issue-electricity-marker" ||
+        entity?.name === "facility" ||
+        entity?.name === "facility-marker" ||
+        entity?.name === "scheme-house" ||
+        entity?.name === "village" ||
+        entityType === "facility-shape" ||
+        entityType === "facility-marker" ||
+        entityType === "facility"
+      );
+    })
+    .forEach((entity) => {
+      try {
+        viewer.entities.remove(entity);
+      } catch (error) {
+        // Ignore stale entity references during overview cleanup.
+      }
+    });
+}
+
+async function loadMaharashtraGeoJSON() {
+  if (maharashtraGeoJSON) {
+    return maharashtraGeoJSON;
+  }
+
+  try {
+    const res = await fetch(MAHARASHTRA_GEOJSON_URL);
+    const data = await res.json();
+    maharashtraGeoJSON = Array.isArray(data?.features)
+      ? data.features.find((item) => item?.properties?.NAME_1 === "Maharashtra")
+      : null;
+
+    if (!maharashtraGeoJSON) {
+      console.error("Maharashtra feature not found in GeoJSON");
+    }
+    return maharashtraGeoJSON;
+  } catch (error) {
+    console.error("[loadMaharashtraGeoJSON] Error:", error);
+    return null;
+  }
+}
+
+function clearMaharashtraBoundary() {
+  if (maharashtraLayer2D && osmMap) {
+    osmMap.removeLayer(maharashtraLayer2D);
+    maharashtraLayer2D = null;
+  }
+
+  const viewer = viewerRef.value;
+  if (viewer && maharashtraDataSource3D) {
+    viewer.dataSources.remove(maharashtraDataSource3D, true);
+    maharashtraDataSource3D = null;
+  }
+}
+
+async function renderMaharashtra2D() {
+  if (!osmMap) {
+    return;
+  }
+
+  const feature = await loadMaharashtraGeoJSON();
+  if (!feature) {
+    return;
+  }
+
+  if (maharashtraLayer2D) {
+    osmMap.removeLayer(maharashtraLayer2D);
+  }
+
+  maharashtraLayer2D = L.geoJSON(feature, {
+    style: {
+      color: "#1d4ed8",
+      weight: 3,
+      fillColor: "#3b82f6",
+      fillOpacity: 0.05
+    }
+  });
+
+  maharashtraLayer2D.addTo(osmMap);
+}
+
+function zoomToMaharashtra2D() {
+  if (!osmMap) {
+    return;
+  }
+
+  osmMap.setView([MAHARASHTRA_CENTER.lat, MAHARASHTRA_CENTER.lng], 7, {
+    animate: false,
+    duration: 0
+  });
+}
+
+async function renderMaharashtra3D() {
+  if (!viewerRef.value) {
+    return;
+  }
+
+  // Force camera before loading MultiPolygon boundary to avoid stale terrain framing.
+  forceMaharashtraTopView();
+
+  const feature = await loadMaharashtraGeoJSON();
+  if (!feature) {
+    return;
+  }
+
+  if (maharashtraDataSource3D) {
+    viewerRef.value.dataSources.remove(maharashtraDataSource3D);
+  }
+
+  try {
+    const safeFeature = JSON.parse(JSON.stringify(feature));
+    maharashtraDataSource3D = await Cesium.GeoJsonDataSource.load(safeFeature, {
+      stroke: Cesium.Color.BLUE,
+      strokeWidth: 3,
+      fill: Cesium.Color.BLUE.withAlpha(0.06)
+    });
+
+    viewerRef.value.dataSources.add(maharashtraDataSource3D);
+    forceMaharashtraTopView();
+  } catch (error) {
+    console.warn("Error rendering Maharashtra 3D boundary:", error);
+    maharashtraDataSource3D = null;
+  }
+}
+
+function forceMaharashtraTopView() {
+  if (!viewerRef.value) {
+    return;
+  }
+
+  viewerRef.value.camera.setView({
+    destination: Cesium.Cartesian3.fromDegrees(
+      MAHARASHTRA_CAMERA_POSITION.lng,
+      MAHARASHTRA_CAMERA_POSITION.lat,
+      MAHARASHTRA_CAMERA_POSITION.height
+    ),
+    orientation: {
+      heading: 0,
+      pitch: -Cesium.Math.PI_OVER_TWO,
+      roll: 0
+    }
+  });
+}
+
+function focusCameraOnVillageBoundary3D() {
+  if (!viewerRef.value || !cesiumBoundaryEntity || !cesiumViewer) {
+    return;
+  }
+
+  const hierarchy = cesiumBoundaryEntity.polygon?.hierarchy?.getValue?.(Cesium.JulianDate.now());
+  const positions = Array.isArray(hierarchy?.positions) ? hierarchy.positions : [];
+  if (!positions.length) {
+    return;
+  }
+
+  const boundingSphere = Cesium.BoundingSphere.fromPoints(positions);
+  const distance = boundingSphere.radius * 2.8;
+
+  viewerRef.value.camera.flyToBoundingSphere(boundingSphere, {
+    duration: 0.8,
+    offset: new Cesium.HeadingPitchRange(0, -Cesium.Math.PI_OVER_FOUR, distance)
+  });
+}
+
+async function renderStateBoundary() {
+  if (isVillageApplied.value) {
+    return;
+  }
+
+  clearVillageMarkers();
+  clearVillageBoundary();
+
+  if (mapMode.value === "2d") {
+    await renderMaharashtra2D();
+    zoomToMaharashtra2D();
+  } else if (mapMode.value === "3d") {
+    await renderMaharashtra3D();
+    forceMaharashtraTopView();
+  }
+}
+
 function clearVillageBoundary() {
   if (cesiumBoundaryEntity && cesiumViewer) {
     cesiumViewer.entities.removeById(cesiumBoundaryEntity.id);
@@ -2313,6 +2542,7 @@ function clearVillageBoundary() {
 }
 
 function renderVillageBoundary(village) {
+  clearMaharashtraBoundary();
   clearVillageBoundary();
 
   const boundaryLatLng = getBoundaryForVillage(village);
@@ -2435,7 +2665,7 @@ function switchMap(mode) {
       safeRenderAnganwadiSolution3D(currentSolution.value);
     }
 
-    if (cesiumViewer && selectedVillage.value) {
+    if (cesiumViewer && isVillageApplied.value && selectedVillage.value) {
       cesiumViewer.camera.flyTo({
         destination: Cesium.Cartesian3.fromDegrees(selectedVillage.value.lng, selectedVillage.value.lat, 900),
         orientation: {
@@ -2445,6 +2675,12 @@ function switchMap(mode) {
         },
         duration: 1.2
       });
+    }
+
+    if (!isVillageApplied.value) {
+      setTimeout(() => {
+        forceMaharashtraTopView();
+      }, 200);
     }
   } else {
     cesiumContainer.style.display = "none";
@@ -2476,7 +2712,11 @@ function switchMap(mode) {
   void nextTick(async () => {
     if (isVillageApplied.value && selectedVillage.value) {
       renderVillageBoundary(selectedVillage.value);
+      return;
     }
+
+    // No village applied - show Maharashtra boundary
+    await renderStateBoundary();
 
     if (selectedScheme.value) {
       toggleFacilityVisibility(false);
@@ -2518,6 +2758,11 @@ function initOSM() {
   if (selectedScheme.value) {
     void scheduleSchemeLayerRender();
   }
+
+  // Render state boundary after OSM is ready
+  setTimeout(() => {
+    void renderStateBoundary();
+  }, 500);
 }
 
 function getFacilityEmojiForType(type) {
@@ -2666,7 +2911,7 @@ function highlightIssue(issueName, areas) {
   }
 
   if (mapMode.value === "3d") {
-    focusCameraOnHouses(coords);
+    focusCameraOnVillageBoundary3D();
     return;
   }
 
@@ -3299,20 +3544,15 @@ function resetView() {
   clearSchemeLayer();
   toggleFacilityVisibility(true);
 
-  if (selectedVillage.value) {
-    isVillageApplied.value = true;
-    renderVillageBoundary(selectedVillage.value);
-    addVillageMarker(selectedVillage.value);
-    addVillageMarkerOSM(selectedVillage.value);
-    renderFacilities(facilitiesData.value);
-    renderFacilitiesOSM(facilitiesData.value);
-    flyToVillage();
-    return;
-  }
-
   isVillageApplied.value = false;
+  selectedVillageKey.value = "";
+  clearVillageMarkers();
   clearVillageBoundary();
-  flyToMaharashtra();
+  void (async () => {
+    await nextTick();
+    await renderStateBoundary();
+    forceMaharashtraTopView();
+  })();
 }
 
 async function downloadVillageReport() {
@@ -3607,7 +3847,15 @@ onMounted(async () => {
   initOSM();
   switchMap("3d");
 
-  flyToMaharashtra();
+  setTimeout(() => {
+    if (!isVillageApplied.value) {
+      forceMaharashtraTopView();
+    }
+  }, 300);
+
+  setTimeout(() => {
+    void renderStateBoundary();
+  }, 500);
 
   const response = await fetch("http://localhost:8080/areas");
   const payload = await response.json();
@@ -3671,7 +3919,7 @@ async function loadAndRenderSolution(issue) {
               ...safeSolution,
               houses: safeHouses
             });
-            focusCameraOnHouses(solutionHouses);
+            focusCameraOnVillageBoundary3D();
           } catch (electricityError) {
             console.error("Electricity render error:", electricityError);
           }
@@ -3679,8 +3927,7 @@ async function loadAndRenderSolution(issue) {
         if (isWaterIssue) {
           try {
             safeRenderWaterSolution3D(safeSolution);
-            const waterHouses = sanitizeLatLngObjects(safeSolution?.affected_houses);
-            focusCameraOnHouses(waterHouses);
+            focusCameraOnVillageBoundary3D();
           } catch (waterError) {
             console.error("Water render error:", waterError);
           }
@@ -3688,8 +3935,7 @@ async function loadAndRenderSolution(issue) {
         if (isToiletIssue) {
           try {
             safeRenderToiletSolution3D(safeSolution);
-            const toiletHouses = sanitizeLatLngObjects(safeSolution?.affected_houses);
-            focusCameraOnHouses(toiletHouses);
+            focusCameraOnVillageBoundary3D();
           } catch (toiletError) {
             console.error("Toilet render error:", toiletError);
           }
@@ -3697,8 +3943,7 @@ async function loadAndRenderSolution(issue) {
         if (isHospitalIssue) {
           try {
             safeRenderHospitalSolution3D(safeSolution);
-            const hospitalHouses = sanitizeLatLngObjects(safeSolution?.affected_houses);
-            focusCameraOnHouses(hospitalHouses);
+            focusCameraOnVillageBoundary3D();
           } catch (hospitalError) {
             console.error("Hospital render error:", hospitalError);
           }
@@ -3706,8 +3951,7 @@ async function loadAndRenderSolution(issue) {
         if (isWastewaterIssue) {
           try {
             safeRenderWastewaterSolution3D(safeSolution);
-            const wastewaterHouses = sanitizeLatLngObjects(safeSolution?.affected_houses);
-            focusCameraOnHouses(wastewaterHouses);
+            focusCameraOnVillageBoundary3D();
           } catch (wastewaterError) {
             console.error("Wastewater render error:", wastewaterError);
           }
@@ -3715,8 +3959,7 @@ async function loadAndRenderSolution(issue) {
         if (isAnganwadiIssue) {
           try {
             safeRenderAnganwadiSolution3D(safeSolution);
-            const anganwadiHouses = sanitizeLatLngObjects(safeSolution?.affected_houses);
-            focusCameraOnHouses(anganwadiHouses);
+            focusCameraOnVillageBoundary3D();
           } catch (anganwadiError) {
             console.error("Anganwadi render error:", anganwadiError);
           }
